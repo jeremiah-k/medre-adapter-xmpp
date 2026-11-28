@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        python: ["3.13", "3.14", "3.15"]
         mode: [fake, sdk]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,7 +112,7 @@ jobs:
           .core/.venv/bin/python -m medre config sample > .core/xmpp-smoke.yaml
           .core/.venv/bin/python -m medre smoke --config .core/xmpp-smoke.yaml --json
       - name: Build and inspect the installed wheel
-        if: matrix.mode == 'fake' && matrix.python == '3.13'
+        if: matrix.mode == 'fake' && (matrix.python == '3.13' || matrix.python == '3.15')
         run: |
           .core/.venv/bin/python -m build --wheel
           uv pip install --python .core/.venv/bin/python --no-deps --force-reinstall dist/*.whl
