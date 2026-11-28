@@ -21,7 +21,7 @@
       "enabled": false
     },
     {
-      "description": "CI workflow python-version values follow the deliberate test matrix (3.11-3.14, minor-level); do not patch-pin them",
+      "description": "CI workflow Python versions track the supported minor series and float across patches",
       "matchDepTypes": ["uses-with"],
       "matchDepNames": ["python"],
       "enabled": false

@@ -4,11 +4,12 @@ The XMPP adapter for MEDRE.
 
 ## Install
 
+The XMPP adapter requires Python 3.13 or later because Slixmpp requires it.
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
 MEDRE and this adapter in the same persistent tool environment:
 
 ```bash
-uv tool install medre
+uv tool install --python 3.13 medre
 medre adapters install xmpp
 ```
 
@@ -19,6 +20,10 @@ requests and catalogs are preserved. For a locked uv deployment project,
 private Git sources, local checkouts, and the same-environment requirement,
 see the
 [adapter installation guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/adapter-installation.md).
+
+When a wheel is unavailable for your Python version and platform, the pinned
+Slixmpp dependency builds from source. That build uses a Rust toolchain.
+See the [Slixmpp build notes](https://pypi.org/project/slixmpp/#description).
 
 ## Configure
 
@@ -143,7 +148,7 @@ core branch is recorded in package requirements, lockfiles or CI variables.
 For an existing Python environment, install the chosen core checkout and this
 adapter using that interpreter's pip interface. The deterministic suite needs
 core's dev dependencies; the SDK tier additionally needs the pinned Slixmpp SDK.
-CI checks core `main`, resolved once per run, on Python 3.11–3.14 with SDK-free
+CI checks core `main`, resolved once per run, on Python 3.13–3.15 with SDK-free
 and native SDK jobs. Keep `MEDRE_CORE_REF` unset; `core_ref` is a one-run
 qualification input, not a committed dependency.
 An authenticated live-server test is separate from these offline checks.
