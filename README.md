@@ -2,6 +2,8 @@
 
 The XMPP adapter for MEDRE.
 
+Use the [XMPP setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/xmpp.md) to prepare and test the connection.
+
 ## Install
 
 The XMPP adapter requires Python 3.13 or later because Slixmpp requires it.
@@ -42,7 +44,6 @@ account and cannot provision one.
 adapters:
   xmpp:
     chat:
-      adapter_kind: real
       jid: bridge@example.org/medre
       nickname: medre
       rooms: [bridge@conference.example.org]
