@@ -88,7 +88,7 @@ section shows the bridge checks and a healthy start.
 ## Behavior
 
 - Relay text with MEDRE's shared attribution formatter. `relay_prefix`
-  defaults to `[{origin_label}] {sender}:` followed by a space; an empty string suppresses it.
+  defaults to the composed origin-code prefix `[origin-code] sender/origin-label:` (the origin code names the source transport; the `/origin-label` segment is omitted when no label resolved), an empty string suppresses it.
 - Join every configured MUC room before readiness, request zero history, and
   rejoin after disconnect. Authentication rejection requires operator action.
 - Exclude self echoes, delayed history, bodyless typing/receipt notifications,

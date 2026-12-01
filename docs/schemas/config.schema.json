@@ -71,7 +71,7 @@
       "type": "string"
     },
     "relay_prefix": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "metadata_embedding": {
       "type": "boolean",

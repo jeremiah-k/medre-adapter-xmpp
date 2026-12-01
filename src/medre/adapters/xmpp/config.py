@@ -61,7 +61,7 @@ class XMPPConfig:
     max_text_bytes: int = 16384
     inbound_queue_size: int = 100
     origin_label: str = ""
-    relay_prefix: str = "[{origin_label}] {sender}: "
+    relay_prefix: str | None = None
     metadata_embedding: bool = True
 
     def validate(self) -> XMPPConfig:
@@ -121,9 +121,10 @@ class XMPPConfig:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
-        for name in ("origin_label", "relay_prefix"):
-            if not plain_text(getattr(self, name)):
-                raise ValueError(f"{name} must be XML text")
+        if not plain_text(self.origin_label):
+            raise ValueError("origin_label must be XML text")
+        if self.relay_prefix is not None and not plain_text(self.relay_prefix):
+            raise ValueError("relay_prefix must be XML text")
         validate_relay_prefix(self.relay_prefix)
         return self
 
