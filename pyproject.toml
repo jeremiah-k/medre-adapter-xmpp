@@ -1,6 +1,6 @@
 [project]
 name = "medre-adapter-xmpp"
-version = "0.3.0"
+version = "0.3.1"
 description = "XMPP direct chat and multi-user rooms for MEDRE"
 readme = "README.md"
 requires-python = ">=3.13"
