@@ -102,7 +102,7 @@ class FakeXMPPAdapter(XMPPAdapter):
             self.adapter_id,
             self.platform,
             self.role,
-            "0.3.0",
+            "0.3.1",
             self._capabilities,
             health="healthy" if self._started else "unknown",
         )
