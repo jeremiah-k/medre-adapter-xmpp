@@ -2,7 +2,7 @@
 
 The XMPP adapter for MEDRE.
 
-Use the [XMPP setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/xmpp.md) to prepare and test the connection.
+Use the [setup guide](docs/setup.md) to prepare and test the connection.
 
 ## Install
 
@@ -71,7 +71,7 @@ occupant (`room@service/nick`); direct messages use the contact's bare JID.
 Fake smoke evidence exercises routing and rendering; it proves no server login
 or native transport delivery. For server selection, certificate requirements,
 and troubleshooting, see the
-[XMPP setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/xmpp.md).
+[setup guide](docs/setup.md).
 
 ## Verify
 
@@ -82,7 +82,7 @@ medre adapters check --config connections.yaml
 ```
 
 Startup joins every configured room before readiness; the setup guide's
-[Verify](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/xmpp.md#verify)
+[Verify](docs/setup.md#verify)
 section shows the bridge checks and a healthy start.
 
 ## Behavior
