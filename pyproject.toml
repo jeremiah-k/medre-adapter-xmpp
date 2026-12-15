@@ -8,6 +8,10 @@ license = "MIT"
 dependencies = ["medre>=0.3.1", "slixmpp==1.18.0"]
 classifiers = ["Typing :: Typed"]
 
+[project.urls]
+Repository = "https://github.com/jeremiah-k/medre-adapter-xmpp"
+Documentation = "https://github.com/jeremiah-k/medre-adapter-xmpp/blob/main/docs/setup.md"
+
 [project.entry-points."medre.adapters"]
 xmpp = "medre.adapters.xmpp.plugin:adapter_spec"
 
