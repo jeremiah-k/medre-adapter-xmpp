@@ -69,15 +69,30 @@ separate from end-to-end message encryption.
 
 ## Verify
 
-Confirm the installed adapter and the saved configuration resolve:
+A bridge needs two enabled adapter instances in one private file, so add the
+second instance before building one:
+
+- Another adapter with a native form: extend the draft into a new file that
+  holds both instances, then use that file in the commands below:
+
+  ```bash
+  medre config native --transport PROVIDER --adapter-id NEW_ID \
+    --config connections.yaml --output connections-2.yaml
+  ```
+
+  Replace `PROVIDER` with the second transport and `NEW_ID` with its instance
+  ID; this transport again is valid, giving a second XMPP account its own
+  instance.
+
+- A hand-authored adapter without a native form: append its connection block
+  to `connections.yaml`, which then holds both instances.
+
+Confirm the installed adapters and the file holding both instances resolve,
+then build and inspect the bridge (`connections-2.yaml` replaces
+`connections.yaml` in the `--config` arguments after the native form):
 
 ```bash
 medre adapters check --config connections.yaml
-```
-
-Add another adapter instance, then build and inspect the bridge:
-
-```bash
 medre config bridge --config connections.yaml --output bridge.yaml
 medre config check --config bridge.yaml
 medre routes plan --config bridge.yaml
