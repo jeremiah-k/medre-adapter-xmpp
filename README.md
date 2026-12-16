@@ -32,13 +32,7 @@ See the [Slixmpp build notes](https://pypi.org/project/slixmpp/#description).
 Create an account on an XMPP server with a publicly trusted TLS certificate and
 join permissions for the selected rooms. Protect the runtime config as private.
 
-`medre config native --transport xmpp --adapter-id chat` collects the connection
-fields offline: the account JID, an optional password, the optional room
-nickname, and optional host/port overrides. The form contacts no server, writes
-a private YAML file only after the typed config validates, and stores an entered
-password only in that file. Creating the TLS account, selecting rooms and peers,
-and granting join permissions stay manual: the form references an existing
-account and cannot provision one.
+`medre config native --transport xmpp --adapter-id chat --output connections.yaml` collects the connection fields offline: the account JID, an optional password, the optional room nickname, and optional host/port overrides. The form contacts no server, writes a private YAML file only after the typed config validates, and stores an entered password only in that file. Creating the TLS account, selecting rooms and peers, and granting join permissions stay manual: the form references an existing account and cannot provision one.
 
 ```yaml
 adapters:

@@ -12,11 +12,11 @@ configuration, verification, options, and troubleshooting.
   certificate, and permission to join each configured room. Account creation
   is separate from MEDRE: `medre config native` references an existing
   account and cannot provision one.
-- The XMPP adapter with Slixmpp 1.18.0 requires a shared Python environment
-  on Python 3.13 or later; core's minimum remains Python 3.11. If upgrading
-  an existing bridge on an older interpreter, recreate the deployment
-  environment with a supported interpreter and preserve the bridge
-  configuration and state. See
+- The XMPP adapter's pinned Slixmpp requires a shared Python environment on
+  Python 3.13 or later; core's minimum remains Python 3.11. If upgrading an
+  existing bridge on an older interpreter, recreate the deployment environment
+  with a supported interpreter and preserve the bridge configuration and
+  state. See
   [installation](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md)
   for environment management.
 - Room and peer lists use exact, lowercase bare JIDs; a conversation cannot
@@ -38,11 +38,7 @@ For a locked deployment, add the adapter to the same project as MEDRE and
 use `uv run --locked medre` for the commands below. See
 [installation](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md).
 
-`medre config native --transport xmpp --adapter-id chat` collects the
-connection fields offline: the account JID, an optional password, the
-optional room nickname, and optional host/port overrides. The form contacts
-no server, writes a private YAML file only after the typed config validates,
-and stores an entered password only in that file.
+`medre config native --transport xmpp --adapter-id chat --output connections.yaml` collects the connection fields offline: the account JID, an optional password, the optional room nickname, and optional host/port overrides. The form contacts no server, writes a private YAML file only after the typed config validates, and stores an entered password only in that file.
 
 ### Configure native conversations
 
@@ -73,15 +69,30 @@ separate from end-to-end message encryption.
 
 ## Verify
 
-Confirm the installed adapter and the saved configuration resolve:
+A bridge needs two enabled adapter instances in one private file, so add the
+second instance before building one:
+
+- Another adapter with a native form: extend the draft into a new file that
+  holds both instances, then use that file in the commands below:
+
+  ```bash
+  medre config native --transport PROVIDER --adapter-id NEW_ID \
+    --config connections.yaml --output connections-2.yaml
+  ```
+
+  Replace `PROVIDER` with the second transport and `NEW_ID` with its instance
+  ID; this transport again is valid, giving a second XMPP account its own
+  instance.
+
+- A hand-authored adapter without a native form: append its connection block
+  to `connections.yaml`, which then holds both instances.
+
+Confirm the installed adapters and the file holding both instances resolve,
+then build and inspect the bridge (`connections-2.yaml` replaces
+`connections.yaml` in the `--config` arguments after the native form):
 
 ```bash
 medre adapters check --config connections.yaml
-```
-
-Add another adapter instance, then build and inspect the bridge:
-
-```bash
 medre config bridge --config connections.yaml --output bridge.yaml
 medre config check --config bridge.yaml
 medre routes plan --config bridge.yaml
