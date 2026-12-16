@@ -12,11 +12,11 @@ configuration, verification, options, and troubleshooting.
   certificate, and permission to join each configured room. Account creation
   is separate from MEDRE: `medre config native` references an existing
   account and cannot provision one.
-- The XMPP adapter with Slixmpp 1.18.0 requires a shared Python environment
-  on Python 3.13 or later; core's minimum remains Python 3.11. If upgrading
-  an existing bridge on an older interpreter, recreate the deployment
-  environment with a supported interpreter and preserve the bridge
-  configuration and state. See
+- The XMPP adapter's pinned Slixmpp requires a shared Python environment on
+  Python 3.13 or later; core's minimum remains Python 3.11. If upgrading an
+  existing bridge on an older interpreter, recreate the deployment environment
+  with a supported interpreter and preserve the bridge configuration and
+  state. See
   [installation](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md)
   for environment management.
 - Room and peer lists use exact, lowercase bare JIDs; a conversation cannot
