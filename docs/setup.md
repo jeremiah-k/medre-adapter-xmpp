@@ -38,11 +38,7 @@ For a locked deployment, add the adapter to the same project as MEDRE and
 use `uv run --locked medre` for the commands below. See
 [installation](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md).
 
-`medre config native --transport xmpp --adapter-id chat` collects the
-connection fields offline: the account JID, an optional password, the
-optional room nickname, and optional host/port overrides. The form contacts
-no server, writes a private YAML file only after the typed config validates,
-and stores an entered password only in that file.
+`medre config native --transport xmpp --adapter-id chat --output connections.yaml` collects the connection fields offline: the account JID, an optional password, the optional room nickname, and optional host/port overrides. The form contacts no server, writes a private YAML file only after the typed config validates, and stores an entered password only in that file.
 
 ### Configure native conversations
 
