@@ -1,0 +1,30 @@
+runtime:
+  name: xmpp-simplexchat
+  adapter_start_timeout_seconds: 120
+
+storage:
+  backend: sqlite
+
+adapters:
+  xmpp:
+    xmpp_bridge:
+      jid: "bridge@example.org/medre"
+      nickname: "medre"
+      rooms: ["bridge@conference.example.org"]
+      peers: ["friend@example.org"]
+      origin_label: XMPP
+  simplexchat:
+    simplexchat_bridge:
+      user_id: 1
+      chats: ["group:7"]
+      origin_label: SimpleX Chat
+
+routes:
+  xmpp_simplexchat:
+    source_adapters: [xmpp_bridge]
+    dest_adapters: [simplexchat_bridge]
+    source_channel: "bridge@conference.example.org"
+    dest_channel: "group:7"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]

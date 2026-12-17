@@ -1,0 +1,30 @@
+runtime:
+  name: matrix-xmpp
+
+storage:
+  backend: sqlite
+
+adapters:
+  matrix:
+    matrix_bridge:
+      homeserver: "https://matrix.example.org"
+      user_id: "@medre:example.org"
+      room_allowlist: ["!room:example.org"]
+      encryption_mode: plaintext
+  xmpp:
+    xmpp_bridge:
+      jid: "bridge@example.org/medre"
+      nickname: "medre"
+      rooms: ["bridge@conference.example.org"]
+      peers: ["friend@example.org"]
+      origin_label: XMPP
+
+routes:
+  matrix_xmpp:
+    source_adapters: [matrix_bridge]
+    dest_adapters: [xmpp_bridge]
+    source_channel: "!room:example.org"
+    dest_channel: "bridge@conference.example.org"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]

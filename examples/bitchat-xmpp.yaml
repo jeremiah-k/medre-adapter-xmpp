@@ -1,0 +1,28 @@
+runtime:
+  name: bitchat-xmpp
+
+storage:
+  backend: sqlite
+
+adapters:
+  bitchat:
+    nearby:
+      connection_type: subprocess
+      backend_command: [/opt/litchat/litchat, --headless-mesh]
+  xmpp:
+    xmpp_bridge:
+      jid: "bridge@example.org/medre"
+      nickname: "medre"
+      rooms: ["bridge@conference.example.org"]
+      peers: ["friend@example.org"]
+      origin_label: XMPP
+
+routes:
+  bitchat_xmpp:
+    source_adapters: [nearby]
+    dest_adapters: [xmpp_bridge]
+    source_channel: "#mesh"
+    dest_channel: "bridge@conference.example.org"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]

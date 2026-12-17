@@ -4,7 +4,9 @@ The XMPP adapter bridges live text between configured multi-user chat rooms
 (MUC), direct peers, and other MEDRE adapters. It uses Slixmpp for TLS,
 authentication, room membership, and protocol negotiation. This guide is the
 adapter-owned setup reference: prerequisites, account preparation,
-configuration, verification, options, and troubleshooting.
+configuration, verification, options, and troubleshooting. Ready-made bridge
+configuration templates that pair XMPP with other transports are in the
+[configuration examples](../examples/README.md).
 
 ## Before you begin
 
