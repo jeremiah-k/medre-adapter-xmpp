@@ -3,6 +3,8 @@
 The XMPP adapter for MEDRE.
 
 Use the [setup guide](docs/setup.md) to prepare and test the connection.
+Ready-made bridge configuration templates are in
+[configuration examples](examples/README.md).
 
 ## Install
 
