@@ -7,7 +7,11 @@ import msgspec
 import pytest
 from conftest import NOW, rendered, stanza
 from medre.core.contracts.adapter import AdapterPermanentError
-from medre.core.events.canonical import EventRelation, NativeRef
+from medre.core.events.canonical import (
+    EventRelation,
+    NativeRef,
+    RelationTargetFact,
+)
 from medre.core.rendering.renderer import RenderingContext
 
 from medre.adapters.xmpp.adapter import validate_payload
@@ -76,6 +80,75 @@ async def test_unbound_or_incompatible_reply_uses_readable_text_without_native_t
     assert "reply_id" not in result.payload
     assert "parent café 🦉" in result.payload["body"]
     assert result.fallback_applied in {"relation_reply", "strategy_fallback_text"}
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "unresolved_target",
+        "out_of_scope",
+        "ambiguous",
+        "not_authorized",
+        "binding_unavailable",
+    ],
+)
+async def test_negative_target_fact_suppresses_native_reply_target(config, status):
+    event = reply_event(config)
+    event = msgspec.structs.replace(
+        event,
+        relations=(
+            msgspec.structs.replace(
+                event.relations[0], target_fact=RelationTargetFact(status=status)
+            ),
+        ),
+    )
+    result = await XMPPRenderer({config.adapter_id: config}).render(event, ctx(config))
+    assert "reply_id" not in result.payload
+    assert "reply_fallback" not in result.payload
+    assert result.payload["body"] == "[replying to: parent café 🦉] answer 🦉"
+    assert result.fallback_applied == "relation_reply"
+    assert validate_payload(result, config) == result.payload
+
+
+@pytest.mark.parametrize("outside", ["adapter", "channel"])
+async def test_bound_fact_outside_destination_suppresses_native_reply(config, outside):
+    fact = RelationTargetFact(
+        status="bound",
+        adapter="other" if outside == "adapter" else config.adapter_id,
+        native_channel_id=(
+            "other@conference.example.org" if outside == "channel" else config.rooms[0]
+        ),
+        native_message_id="room-parent",
+    )
+    event = reply_event(config)
+    event = msgspec.structs.replace(
+        event,
+        relations=(msgspec.structs.replace(event.relations[0], target_fact=fact),),
+    )
+    result = await XMPPRenderer({config.adapter_id: config}).render(event, ctx(config))
+    assert "reply_id" not in result.payload
+    assert "reply_fallback" not in result.payload
+    assert result.payload["body"] == "[replying to: parent café 🦉] answer 🦉"
+    assert result.fallback_applied == "relation_reply"
+    assert validate_payload(result, config) == result.payload
+
+
+async def test_bound_target_fact_drives_native_reply_target(config):
+    fact = RelationTargetFact(
+        status="bound",
+        adapter=config.adapter_id,
+        native_channel_id=config.rooms[0],
+        native_message_id="fact-pinned-parent",
+    )
+    event = reply_event(config)
+    event = msgspec.structs.replace(
+        event,
+        relations=(msgspec.structs.replace(event.relations[0], target_fact=fact),),
+    )
+    result = await XMPPRenderer({config.adapter_id: config}).render(event, ctx(config))
+    assert result.payload["reply_id"] == "fact-pinned-parent"
+    assert result.payload["reply_fallback"] == "> parent café 🦉\n"
+    assert result.fallback_applied is None
 
 
 async def test_quote_cannot_exhaust_body_budget_or_clip_user_text(config):
