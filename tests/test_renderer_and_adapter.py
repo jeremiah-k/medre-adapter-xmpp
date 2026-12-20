@@ -96,6 +96,26 @@ async def test_adapter_only_transports_rendered_payload(config, context):
     assert (await adapter.health_check()).health == "unknown"
 
 
+async def test_unconfirmed_transport_loss_keeps_local_transport(config, context):
+    """The None a transport loss yields is recorded as local_transport, not failed."""
+    ctx, _events = context
+    session = SimpleNamespace(
+        start=AsyncMock(),
+        stop=AsyncMock(),
+        send=AsyncMock(return_value=None),
+        state="healthy",
+    )
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    await adapter.start(ctx)
+    try:
+        handoff = await adapter.deliver(rendered())
+        assert handoff.disposition == "transport_handoff"
+        assert handoff.confirmation_level == "local_transport"
+        assert handoff.native_message_id is None
+    finally:
+        await adapter.stop()
+
+
 async def test_ingress_transport_encryption_reaches_published_events(config, context):
     ctx, events = context
     session = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), state="healthy")

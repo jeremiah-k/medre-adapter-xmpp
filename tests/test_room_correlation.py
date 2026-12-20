@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from xml.etree.ElementTree import SubElement, fromstring
 
 import pytest
+from medre.core.contracts.adapter import AdapterSendError
 
 from medre.adapters.xmpp import connection as binding
 from medre.adapters.xmpp.codec import CLIENT
@@ -87,6 +88,59 @@ async def test_spoofed_delayed_or_contradictory_echo_cannot_assign_a_reference(
             SubElement(stanza, "{urn:xmpp:delay}delay")
         else:
             stanza.find("{urn:xmpp:sid:0}stanza-id").set("id", "x" * 1025)
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = observe
+    assert await instance.send(payload(config)) is None
+    instance.client.transport.write.assert_called_once()
+    assert not instance._echoes
+
+
+@pytest.mark.parametrize(
+    ("error_type", "condition"),
+    [("wait", "resource-constraint"), ("cancel", "policy-violation")],
+)
+async def test_rate_limit_rejection_resolves_the_echo_as_retryable(
+    config, ready, error_type, condition
+):
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": error_type})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}" + condition)
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert condition in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+@pytest.mark.parametrize("reply", ["silence", "other-rejection"])
+async def test_missing_or_unratable_rejection_still_times_out(
+    config, ready, monkeypatch, reply
+):
+    instance, _ = ready
+    monkeypatch.setattr(binding, "MUC_ECHO_TIMEOUT_SECONDS", 0.01)
+
+    def observe(data):
+        if reply == "silence":
+            return
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "cancel"})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}service-unavailable")
         instance._message(SimpleNamespace(xml=stanza))
 
     instance.client.transport.write.side_effect = observe
