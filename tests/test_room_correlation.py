@@ -194,29 +194,206 @@ async def test_rate_limited_send_surfaces_transient_at_the_deliver_boundary(
         await instance.close()
 
 
-@pytest.mark.parametrize("reply", ["silence", "other-rejection"])
-async def test_missing_or_unratable_rejection_still_times_out(
-    config, ready, monkeypatch, reply
+async def test_silence_still_times_out_into_local_transport_material(
+    config, ready, monkeypatch
 ):
+    """No provider refusal at all still waits out the echo timeout.
+
+    Only a stanza that arrived and refused this send resolves early. With
+    silence the send keeps the existing behaviour — it times out to
+    ``None``, which ``deliver`` records as ``local_transport`` — so a lost
+    transport and a definitive refusal never collapse into one record.
+    """
+    instance, _ = ready
+    monkeypatch.setattr(binding, "MUC_ECHO_TIMEOUT_SECONDS", 0.01)
+    instance.client.transport.write.side_effect = lambda data: None
+    assert await instance.send(payload(config)) is None
+    instance.client.transport.write.assert_called_once()
+    assert not instance._echoes
+
+
+@pytest.mark.parametrize(
+    ("error_type", "condition"),
+    [
+        ("cancel", "service-unavailable"),
+        ("cancel", "forbidden"),
+        ("modify", "malformed-stanza"),
+    ],
+)
+async def test_definitive_rejection_resolves_the_echo_as_permanent(
+    config, ready, error_type, condition
+):
+    """A provider refusal that is not a rate limit is permanent, resolved now.
+
+    The error stanza arrived and refused this send, so the echo resolves
+    immediately as a non-retryable send error — core stops scheduling it —
+    instead of stalling for MUC_ECHO_TIMEOUT_SECONDS and reading as a
+    transport that never saw the stanza.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": error_type})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}" + condition)
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is False
+    assert condition in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+async def test_conditionless_error_stanza_still_times_out(config, ready, monkeypatch):
+    """An error stanza without a defined condition is not classifiable.
+
+    It still waits out the echo timeout into the existing local_transport
+    record rather than inventing a refusal class the server never named.
+    """
     instance, _ = ready
     monkeypatch.setattr(binding, "MUC_ECHO_TIMEOUT_SECONDS", 0.01)
 
-    def observe(data):
-        if reply == "silence":
-            return
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)
+        SubElement(stanza, f"{{{CLIENT}}}error", {"type": "cancel"})
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    assert await instance.send(payload(config)) is None
+    instance.client.transport.write.assert_called_once()
+    assert not instance._echoes
+
+
+async def test_text_only_error_stanza_still_times_out(config, ready, monkeypatch):
+    """A ``<text/>`` child is commentary, not a defined condition.
+
+    RFC 6120 places ``<text/>`` in the stanzas namespace beside the
+    condition element, but it carries no refusal class. An error stanza
+    whose only stanzas-namespace child is ``<text/>`` is not classifiable
+    and still waits out the echo timeout into the existing local_transport
+    record rather than inventing a refusal the server never named.
+    """
+    instance, _ = ready
+    monkeypatch.setattr(binding, "MUC_ECHO_TIMEOUT_SECONDS", 0.01)
+
+    def reject(data):
         stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
         stanza.set("type", "error")
         stanza.set("from", config.rooms[0])
         for child in list(stanza):
             stanza.remove(child)
         error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "cancel"})
-        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}service-unavailable")
+        text = SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}text")
+        text.text = "recipient unavailable"
         instance._message(SimpleNamespace(xml=stanza))
 
-    instance.client.transport.write.side_effect = observe
+    instance.client.transport.write.side_effect = reject
     assert await instance.send(payload(config)) is None
     instance.client.transport.write.assert_called_once()
     assert not instance._echoes
+
+
+async def test_text_child_beside_a_condition_never_becomes_the_evidence(config, ready):
+    """Mixed text and condition evidence names the condition.
+
+    A co-travelling ``<text/>`` child must not shadow the defined condition
+    in the deterministic evidence pick: the refusal stays permanent and
+    names the condition the server actually declared.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "cancel"})
+        text = SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}text")
+        text.text = "the room refuses this stanza"
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}undefined-condition")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is False
+    assert "undefined-condition" in str(raised.value)
+    assert "(text)" not in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+async def test_wait_type_refusal_resolves_the_echo_as_transient(config, ready):
+    """A ``wait``-type refusal is temporary, not a permanent refusal.
+
+    RFC 6120 gives the ``wait`` stanza-error type to conditions that may
+    succeed on a later retry: ``recipient-unavailable`` marks a recipient
+    currently unavailable, not a refused send. The echo resolves
+    immediately as a transient send error so core keeps scheduling
+    durable retries instead of abandoning a send that can succeed.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}recipient-unavailable")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert "recipient-unavailable" in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+async def test_rate_limit_condition_wins_over_a_mixed_refusal(config, ready):
+    """A mixed refusal containing a rate-limit condition stays retryable.
+
+    Several defined conditions may travel in one error stanza; the
+    rate-limit classification wins so a retryable provider condition is
+    never upgraded to permanent by a co-travelling refusal.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        text = SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}text")
+        text.text = "limited and unavailable"
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}service-unavailable")
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}resource-constraint")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert "resource-constraint" in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
 
 
 async def test_unadvertised_room_never_records_the_local_id(config, ready):
