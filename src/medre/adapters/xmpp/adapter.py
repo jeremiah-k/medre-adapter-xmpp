@@ -282,7 +282,7 @@ class XMPPAdapter(AdapterContract):
             self.adapter_id,
             self.platform,
             self.role,
-            "0.3.2",
+            "0.4.0",
             self._capabilities,
             health=state,
         )
