@@ -152,6 +152,39 @@ async def test_transient_send_failure_propagates_retryability_at_deliver(
         await adapter.stop()
 
 
+async def test_permanent_send_failure_propagates_non_retryability_at_deliver(
+    config, context
+):
+    """A definitive provider refusal reaches the delivery boundary permanent.
+
+    Core stops scheduling the send when the raised ``AdapterSendError``
+    carries ``transient=False``; ``deliver`` must raise it through, the way
+    it does for the transient rate-limit rejection, rather than converting
+    the refusal into a handoff confirmation.
+    """
+    ctx, _events = context
+    session = SimpleNamespace(
+        start=AsyncMock(),
+        stop=AsyncMock(),
+        send=AsyncMock(
+            side_effect=AdapterSendError(
+                "XMPP room rejected the send: refused (service-unavailable)",
+                transient=False,
+            )
+        ),
+        state="healthy",
+    )
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    await adapter.start(ctx)
+    try:
+        with pytest.raises(AdapterSendError) as raised:
+            await adapter.deliver(rendered())
+        assert raised.value.transient is False
+        session.send.assert_awaited_once()
+    finally:
+        await adapter.stop()
+
+
 async def test_ingress_transport_encryption_reaches_published_events(config, context):
     ctx, events = context
     session = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), state="healthy")
