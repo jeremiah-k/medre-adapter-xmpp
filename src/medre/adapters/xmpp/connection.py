@@ -20,6 +20,8 @@ from .typing import CHATSTATES, activity_from_stanza
 
 MUC_ECHO_TIMEOUT_SECONDS = 5.0
 MAX_PENDING_ECHOES = 128
+XMPP_STANZAS_NS = "urn:ietf:params:xml:ns:xmpp-stanzas"
+RATE_LIMIT_CONDITIONS = frozenset({"policy-violation", "resource-constraint"})
 
 
 class SlixConnection:
@@ -169,6 +171,44 @@ class SlixConnection:
             if not future.done():
                 future.set_result(None)
 
+    def _rate_limit_echo_rejection(self, room: str, stanza: Any) -> None:
+        """Resolve a rate-limited MUC send as a retryable provider rejection.
+
+        Pending echoes key on this adapter's stanza id, which equals the
+        origin-id, and message error stanzas echo that id back. Provider
+        rate-limit conditions must resolve their send instead of waiting out
+        MUC_ECHO_TIMEOUT_SECONDS into a record that reads as if the local
+        transport never saw the stanza.
+
+        The lookup never depends on element order: an error stanza may carry
+        a ``<text/>`` child beside the defined condition (RFC 6120 permits
+        it; XEP-0086 only recommends condition-before-text ordering), so
+        every stanzas-namespace child is considered and the send resolves
+        when any of them is a defined rate-limit condition. When several
+        qualify, the lexicographically smallest names the error, keeping the
+        evidence deterministic.
+        """
+        pending = self._echoes.get((room, stanza.get("id", "")))
+        if pending is None:
+            return
+        future, _body = pending
+        if future.done():
+            return
+        error = stanza.find(f"{{{CLIENT}}}error")
+        conditions = set()
+        if error is not None:
+            conditions = {
+                child.tag.rsplit("}", 1)[-1]
+                for child in error
+                if child.tag.startswith(f"{{{XMPP_STANZAS_NS}}}")
+            }
+        condition = min(conditions & RATE_LIMIT_CONDITIONS, default="")
+        if not condition:
+            return
+        future.set_exception(
+            AdapterSendError(f"XMPP room rejected the send: rate limited ({condition})")
+        )
+
     def _disconnected(self, _event: Any) -> None:
         self._release_echoes()
         self.closed.set()
@@ -215,6 +255,8 @@ class SlixConnection:
                         and bodies[0].text == body
                     ):
                         future.set_result(room_stanza_id(stanza, room))
+        if stanza.tag == f"{{{CLIENT}}}message" and stanza.get("type") == "error":
+            self._rate_limit_echo_rejection(room, stanza)
         activity = activity_from_stanza(stanza, self.config)
         if activity is not None and stanza.get("type") == "chat":
             self._typing_peers.add(activity.channel_id)

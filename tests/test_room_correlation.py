@@ -6,8 +6,11 @@ from unittest.mock import Mock
 from xml.etree.ElementTree import SubElement, fromstring
 
 import pytest
+from conftest import rendered
+from medre.core.contracts.adapter import AdapterSendError
 
 from medre.adapters.xmpp import connection as binding
+from medre.adapters.xmpp.adapter import XMPPAdapter
 from medre.adapters.xmpp.codec import CLIENT
 from medre.adapters.xmpp.connection import SlixConnection
 
@@ -87,6 +90,127 @@ async def test_spoofed_delayed_or_contradictory_echo_cannot_assign_a_reference(
             SubElement(stanza, "{urn:xmpp:delay}delay")
         else:
             stanza.find("{urn:xmpp:sid:0}stanza-id").set("id", "x" * 1025)
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = observe
+    assert await instance.send(payload(config)) is None
+    instance.client.transport.write.assert_called_once()
+    assert not instance._echoes
+
+
+@pytest.mark.parametrize(
+    ("error_type", "condition"),
+    [("wait", "resource-constraint"), ("cancel", "policy-violation")],
+)
+async def test_rate_limit_rejection_resolves_the_echo_as_retryable(
+    config, ready, error_type, condition
+):
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": error_type})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}" + condition)
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert condition in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+async def test_rate_limit_condition_is_resolved_despite_a_leading_text_child(
+    config, ready
+):
+    """A ``<text/>`` ahead of the defined condition must not hide the rejection.
+
+    RFC 6120 permits a ``<text/>`` child in an error stanza and XEP-0086 only
+    recommends condition-before-text ordering, so resolving the echo may not
+    depend on the element order the server happens to send.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        text = SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}text")
+        text.text = "too many messages"
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}resource-constraint")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert "resource-constraint" in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
+async def test_rate_limited_send_surfaces_transient_at_the_deliver_boundary(
+    config, ready
+):
+    """The adapter's delivery boundary propagates the rate-limit rejection.
+
+    ``deliver`` passes the transient ``AdapterSendError`` the real
+    connection resolves through to core's delivery planning, instead of
+    recording a handoff confirmation; core classifies the retry from that
+    flag at exactly this boundary.
+    """
+    instance, _ = ready
+    adapter = XMPPAdapter(config)
+    adapter.session = instance
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}resource-constraint")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    try:
+        with pytest.raises(AdapterSendError) as raised:
+            await adapter.deliver(rendered())
+        assert raised.value.transient is True
+        assert "resource-constraint" in str(raised.value)
+        assert not instance._echoes
+    finally:
+        instance.client.transport = None
+        await instance.close()
+
+
+@pytest.mark.parametrize("reply", ["silence", "other-rejection"])
+async def test_missing_or_unratable_rejection_still_times_out(
+    config, ready, monkeypatch, reply
+):
+    instance, _ = ready
+    monkeypatch.setattr(binding, "MUC_ECHO_TIMEOUT_SECONDS", 0.01)
+
+    def observe(data):
+        if reply == "silence":
+            return
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "cancel"})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}service-unavailable")
         instance._message(SimpleNamespace(xml=stanza))
 
     instance.client.transport.write.side_effect = observe
