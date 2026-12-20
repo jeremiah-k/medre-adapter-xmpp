@@ -116,6 +116,42 @@ async def test_unconfirmed_transport_loss_keeps_local_transport(config, context)
         await adapter.stop()
 
 
+async def test_transient_send_failure_propagates_retryability_at_deliver(
+    config, context
+):
+    """A transient send failure reaches the delivery boundary unswallowed.
+
+    Core's delivery planning classifies a failure from the raised
+    ``AdapterSendError``'s ``transient`` flag, so ``deliver`` must raise the
+    error through instead of converting it into a handoff confirmation the
+    way an unconfirmed transport loss (``send`` returning ``None``) is
+    recorded. Swallowing it here would hide a retryable provider condition
+    behind a permanent-looking local record.
+    """
+    ctx, _events = context
+    session = SimpleNamespace(
+        start=AsyncMock(),
+        stop=AsyncMock(),
+        send=AsyncMock(
+            side_effect=AdapterSendError(
+                "XMPP room rejected the send: rate limited (resource-constraint)",
+                transient=True,
+            )
+        ),
+        state="healthy",
+    )
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    await adapter.start(ctx)
+    try:
+        with pytest.raises(AdapterSendError) as raised:
+            await adapter.deliver(rendered())
+        assert raised.value.transient is True
+        assert "resource-constraint" in str(raised.value)
+        session.send.assert_awaited_once()
+    finally:
+        await adapter.stop()
+
+
 async def test_ingress_transport_encryption_reaches_published_events(config, context):
     ctx, events = context
     session = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), state="healthy")

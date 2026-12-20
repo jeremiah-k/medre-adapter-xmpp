@@ -6,9 +6,11 @@ from unittest.mock import Mock
 from xml.etree.ElementTree import SubElement, fromstring
 
 import pytest
+from conftest import rendered
 from medre.core.contracts.adapter import AdapterSendError
 
 from medre.adapters.xmpp import connection as binding
+from medre.adapters.xmpp.adapter import XMPPAdapter
 from medre.adapters.xmpp.codec import CLIENT
 from medre.adapters.xmpp.connection import SlixConnection
 
@@ -154,6 +156,42 @@ async def test_rate_limit_condition_is_resolved_despite_a_leading_text_child(
     assert "resource-constraint" in str(raised.value)
     assert not instance._echoes
     instance.client.transport.write.assert_called_once()
+
+
+async def test_rate_limited_send_surfaces_transient_at_the_deliver_boundary(
+    config, ready
+):
+    """The adapter's delivery boundary propagates the rate-limit rejection.
+
+    ``deliver`` passes the transient ``AdapterSendError`` the real
+    connection resolves through to core's delivery planning, instead of
+    recording a handoff confirmation; core classifies the retry from that
+    flag at exactly this boundary.
+    """
+    instance, _ = ready
+    adapter = XMPPAdapter(config)
+    adapter.session = instance
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}resource-constraint")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    try:
+        with pytest.raises(AdapterSendError) as raised:
+            await adapter.deliver(rendered())
+        assert raised.value.transient is True
+        assert "resource-constraint" in str(raised.value)
+        assert not instance._echoes
+    finally:
+        instance.client.transport = None
+        await instance.close()
 
 
 @pytest.mark.parametrize("reply", ["silence", "other-rejection"])
