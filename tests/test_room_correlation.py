@@ -124,6 +124,38 @@ async def test_rate_limit_rejection_resolves_the_echo_as_retryable(
     instance.client.transport.write.assert_called_once()
 
 
+async def test_rate_limit_condition_is_resolved_despite_a_leading_text_child(
+    config, ready
+):
+    """A ``<text/>`` ahead of the defined condition must not hide the rejection.
+
+    RFC 6120 permits a ``<text/>`` child in an error stanza and XEP-0086 only
+    recommends condition-before-text ordering, so resolving the echo may not
+    depend on the element order the server happens to send.
+    """
+    instance, _ = ready
+
+    def reject(data):
+        stanza = fromstring(b"<stream xmlns='jabber:client'>" + data + b"</stream>")[0]
+        stanza.set("type", "error")
+        stanza.set("from", config.rooms[0])
+        for child in list(stanza):
+            stanza.remove(child)  # Servers need not echo the rejected payload.
+        error = SubElement(stanza, f"{{{CLIENT}}}error", {"type": "wait"})
+        text = SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}text")
+        text.text = "too many messages"
+        SubElement(error, "{urn:ietf:params:xml:ns:xmpp-stanzas}resource-constraint")
+        instance._message(SimpleNamespace(xml=stanza))
+
+    instance.client.transport.write.side_effect = reject
+    with pytest.raises(AdapterSendError) as raised:
+        await instance.send(payload(config))
+    assert raised.value.transient is True
+    assert "resource-constraint" in str(raised.value)
+    assert not instance._echoes
+    instance.client.transport.write.assert_called_once()
+
+
 @pytest.mark.parametrize("reply", ["silence", "other-rejection"])
 async def test_missing_or_unratable_rejection_still_times_out(
     config, ready, monkeypatch, reply

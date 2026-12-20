@@ -179,6 +179,14 @@ class SlixConnection:
         rate-limit conditions must resolve their send instead of waiting out
         MUC_ECHO_TIMEOUT_SECONDS into a record that reads as if the local
         transport never saw the stanza.
+
+        The lookup never depends on element order: an error stanza may carry
+        a ``<text/>`` child beside the defined condition (RFC 6120 permits
+        it; XEP-0086 only recommends condition-before-text ordering), so
+        every stanzas-namespace child is considered and the send resolves
+        when any of them is a defined rate-limit condition. When several
+        qualify, the lexicographically smallest names the error, keeping the
+        evidence deterministic.
         """
         pending = self._echoes.get((room, stanza.get("id", "")))
         if pending is None:
@@ -187,17 +195,15 @@ class SlixConnection:
         if future.done():
             return
         error = stanza.find(f"{{{CLIENT}}}error")
-        condition = ""
+        conditions = set()
         if error is not None:
-            condition = next(
-                (
-                    child.tag.rsplit("}", 1)[-1]
-                    for child in error
-                    if child.tag.startswith(f"{{{XMPP_STANZAS_NS}}}")
-                ),
-                "",
-            )
-        if condition not in RATE_LIMIT_CONDITIONS:
+            conditions = {
+                child.tag.rsplit("}", 1)[-1]
+                for child in error
+                if child.tag.startswith(f"{{{XMPP_STANZAS_NS}}}")
+            }
+        condition = min(conditions & RATE_LIMIT_CONDITIONS, default="")
+        if not condition:
             return
         future.set_exception(
             AdapterSendError(f"XMPP room rejected the send: rate limited ({condition})")
