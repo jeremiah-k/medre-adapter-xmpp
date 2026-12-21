@@ -429,8 +429,15 @@ class SlixConnection:
             f"XMPP upload slot refused ({condition})", transient=False
         ) from None
 
-    async def send_file(self, to: str, message_type: str, url: str) -> str | None:
-        """Reference one uploaded URL out of band with ordinary echo correlation."""
+    async def send_file(
+        self, to: str, message_type: str, url: str, bridge_context: object | None = None
+    ) -> str | None:
+        """Reference one uploaded URL out of band with ordinary echo correlation.
+
+        An optional validated relay context rides the stanza extension the
+        text path uses, leaving addressing and the out-of-band reference
+        untouched.
+        """
         if not self._writable():
             raise AdapterSendError("XMPP session is not ready")
         if message_type not in {"chat", "groupchat"}:
@@ -442,6 +449,8 @@ class SlixConnection:
         )
         oob = SubElement(message.xml, "{jabber:x:oob}x")
         SubElement(oob, "{jabber:x:oob}url").text = url
+        if bridge_context is not None:
+            append_context(message.xml, bridge_context)
         native_id = uuid.uuid4().hex
         message["id"] = native_id
         SubElement(message.xml, "{urn:xmpp:sid:0}origin-id", {"id": native_id})

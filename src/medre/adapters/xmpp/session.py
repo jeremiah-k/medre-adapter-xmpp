@@ -49,7 +49,9 @@ class _SessionConnection(Protocol):
         self, data: bytes, *, filename: str | None, mime_type: str | None
     ) -> str: ...
 
-    async def send_file(self, to: str, message_type: str, url: str) -> str | None: ...
+    async def send_file(
+        self, to: str, message_type: str, url: str, bridge_context: object | None = None
+    ) -> str | None: ...
 
     async def send_typing(self, update: TypingUpdate) -> None: ...
 
@@ -253,12 +255,14 @@ class XMPPSession:
             data, filename=filename, mime_type=mime_type
         )
 
-    async def send_file(self, to: str, message_type: str, url: str) -> str | None:
+    async def send_file(
+        self, to: str, message_type: str, url: str, bridge_context: object | None = None
+    ) -> str | None:
         """Reference one uploaded file out of band with the session's echo rules."""
         connection = self._connection
         if not self._accepting or self.state != "healthy" or connection is None:
             raise AdapterSendError("XMPP session is not ready")
-        return await connection.send_file(to, message_type, url)
+        return await connection.send_file(to, message_type, url, bridge_context)
 
     async def _run(self) -> None:
         """Observe cancellation across connection setup, cleanup and reconnect backoff."""

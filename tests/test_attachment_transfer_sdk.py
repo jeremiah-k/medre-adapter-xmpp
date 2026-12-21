@@ -160,6 +160,56 @@ async def test_file_send_carries_the_active_chatstate(config):
     await connection_.close()
 
 
+async def test_file_send_embeds_the_decodable_bridge_context(config):
+    from unittest.mock import Mock
+    from xml.etree.ElementTree import fromstring
+
+    from conftest import NOW, stanza
+    from medre.core.rendering.bridge_context import build_bridge_context
+
+    from medre.adapters.xmpp.bridge_context import encode_context
+    from medre.adapters.xmpp.codec import XMPPCodec
+
+    event = XMPPCodec(config).decode(stanza(), timestamp=NOW)
+    context = encode_context(build_bridge_context(event))
+    assert context is not None
+    connection_ = connection(config)
+    client = connection_.client
+    transport = Mock()
+    client.transport = transport
+    connection_.ready.set_result(None)
+    await connection_.send_file(
+        config.peers[0],
+        "chat",
+        "https://upload.example.org/get/report.png",
+        bridge_context=context,
+    )
+    written = transport.write.call_args.args[0]
+    root = fromstring(b"<stream xmlns='jabber:client'>" + written + b"</stream>")[0]
+    assert root.find("{urn:medre:bridge-context:1}context") is not None
+    client.transport = None
+    await connection_.close()
+
+
+async def test_file_send_without_context_omits_the_extension(config):
+    from unittest.mock import Mock
+    from xml.etree.ElementTree import fromstring
+
+    connection_ = connection(config)
+    client = connection_.client
+    transport = Mock()
+    client.transport = transport
+    connection_.ready.set_result(None)
+    await connection_.send_file(
+        config.peers[0], "chat", "https://upload.example.org/get/report.png"
+    )
+    written = transport.write.call_args.args[0]
+    root = fromstring(b"<stream xmlns='jabber:client'>" + written + b"</stream>")[0]
+    assert root.find("{urn:medre:bridge-context:1}context") is None
+    client.transport = None
+    await connection_.close()
+
+
 async def test_direct_file_send_returns_the_native_id(config):
     from unittest.mock import Mock
 

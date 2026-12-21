@@ -76,6 +76,11 @@ def _validate_attachment(payload: Mapping[str, object]) -> None:
         raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
     if set(descriptor) - {"content_ref", "filename", "mime_type"}:
         raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
+    if (
+        "bridge_context" in payload
+        and decode_context(payload["bridge_context"]) is None
+    ):
+        raise AdapterPermanentError("Invalid rendered XMPP relay context")
     content_ref = descriptor.get("content_ref")
     if (
         not isinstance(content_ref, str)
@@ -107,7 +112,7 @@ def validate_payload(
     except ValueError:
         raise AdapterPermanentError("Unconfigured XMPP destination") from None
     if "attachment" in payload:
-        if set(payload) - {"to", "type", "attachment"}:
+        if set(payload) - {"to", "type", "attachment", "bridge_context"}:
             raise AdapterPermanentError("Unknown rendered XMPP payload fields")
         _validate_attachment(payload)
         if (
@@ -392,7 +397,10 @@ class XMPPAdapter(AdapterContract):
         except (TimeoutError, AttachmentTransferPermitTimeoutError) as error:
             raise AdapterSendError("XMPP attachment transfer timed out") from error
         return await self.session.send_file(
-            cast(str, payload["to"]), cast(str, payload["type"]), url
+            cast(str, payload["to"]),
+            cast(str, payload["type"]),
+            url,
+            bridge_context=payload.get("bridge_context"),
         )
 
     def startup_info(self) -> dict[str, object]:

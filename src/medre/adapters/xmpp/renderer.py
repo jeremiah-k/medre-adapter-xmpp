@@ -14,6 +14,7 @@ from medre.core.events.attachments import (
 from medre.core.events.canonical import CanonicalEvent
 from medre.core.events.text import StyledText, TextSpan, select_message_body
 from medre.core.rendering.attribution import (
+    RelayAttribution,
     format_checked_relay_prefix,
     format_default_relay_prefix,
     resolve_relay_attribution,
@@ -58,6 +59,26 @@ class XMPPRenderer:
                 and self._retained_descriptor(event) is not None
             )
         return ctx.delivery_strategy == "fallback_text" and bool(event.relations)
+
+    def _relay_attribution(
+        self, event: CanonicalEvent, ctx: RenderingContext
+    ) -> RelayAttribution:
+        """Resolve the shared relay attribution facts for one rendered event."""
+        attr_config = self.source_attribution.get(event.source_adapter)
+        native = dict(event.metadata.native.data) if event.metadata.native else {}
+        projected = project_source_fields(
+            native,
+            source_adapter=event.source_adapter,
+            source_transport_id=event.source_transport_id,
+            platform_hint=getattr(attr_config, "platform", None),
+        )
+        return resolve_relay_attribution(
+            event,
+            source_origin_label=ctx.source_origin_label,
+            configured_origin_label=getattr(attr_config, "origin_label", None),
+            source_attribution=ctx.source_attribution,
+            projected_fields=projected,
+        )
 
     @staticmethod
     def _retained_descriptor(event: CanonicalEvent):
@@ -131,21 +152,7 @@ class XMPPRenderer:
                 text = degraded
         if not text.strip():
             raise ValueError("XMPP message body must not be empty")
-        attr_config = self.source_attribution.get(event.source_adapter)
-        native = dict(event.metadata.native.data) if event.metadata.native else {}
-        projected = project_source_fields(
-            native,
-            source_adapter=event.source_adapter,
-            source_transport_id=event.source_transport_id,
-            platform_hint=getattr(attr_config, "platform", None),
-        )
-        attr = resolve_relay_attribution(
-            event,
-            source_origin_label=ctx.source_origin_label,
-            configured_origin_label=getattr(attr_config, "origin_label", None),
-            source_attribution=ctx.source_attribution,
-            projected_fields=projected,
-        )
+        attr = self._relay_attribution(event, ctx)
         prefix_template = config.relay_prefix
         if prefix_template is None:
             prefix = format_default_relay_prefix(attr, target_platform="xmpp")
@@ -293,6 +300,14 @@ class XMPPRenderer:
             "type": message_type,
             ATTACHMENT_PAYLOAD_KEY: attachment,
         }
+        if config.metadata_embedding:
+            # The same bounded claims the text path embeds, without a quote
+            # span: file payloads carry no degraded relations to disclaim.
+            context = encode_context(
+                build_bridge_context(event, self._relay_attribution(event, ctx))
+            )
+            if context is not None:
+                payload["bridge_context"] = context
         return RenderingResult(
             event_id=event.event_id,
             target_adapter=ctx.target_adapter,

@@ -34,6 +34,7 @@ from medre.core.rendering.renderer import RenderingContext, RenderingResult
 from medre.core.storage.sqlite.storage import SQLiteStorage
 
 from medre.adapters.xmpp.adapter import XMPPAdapter, validate_payload
+from medre.adapters.xmpp.bridge_context import decode_context
 from medre.adapters.xmpp.codec import CLIENT, InboundStanza, XMPPCodec
 from medre.adapters.xmpp.fake import FakeXMPPAdapter
 from medre.adapters.xmpp.renderer import XMPPRenderer
@@ -712,12 +713,24 @@ async def test_oversized_downloaded_bytes_resolve_at_admission(config):
 # ---------------------------------------------------------------------------
 
 
+async def rendered_file_context(config):
+    """Render one retained file event and return its embedded context text."""
+    event = file_event(oob_stanza(body=FILE_URL), config)
+    retained = retained_event(event, FILE_SHA, 9)
+    renderer = XMPPRenderer({config.adapter_id: config})
+    result = await renderer.render(retained, render_context())
+    return result.payload["bridge_context"]
+
+
 async def test_retained_file_event_renders_referenced_payload(config):
     event = file_event(oob_stanza(body=FILE_URL), config)
     retained = retained_event(event, FILE_SHA, 9)
     renderer = XMPPRenderer({config.adapter_id: config})
     assert renderer.can_render(retained, render_context())
     result = await renderer.render(retained, render_context())
+    context = decode_context(result.payload.pop("bridge_context"))
+    assert context is not None
+    assert context["source"]["adapter"] == event.source_adapter
     assert result.payload == {
         "to": config.rooms[0],
         "type": "groupchat",
@@ -727,6 +740,15 @@ async def test_retained_file_event_renders_referenced_payload(config):
             "mime_type": "image/png",
         },
     }
+
+
+async def test_file_rendering_omits_context_when_embedding_disabled(config):
+    private = replace(config, metadata_embedding=False)
+    event = file_event(oob_stanza(body=FILE_URL), config)
+    retained = retained_event(event, FILE_SHA, 9)
+    renderer = XMPPRenderer({private.adapter_id: private})
+    result = await renderer.render(retained, render_context())
+    assert "bridge_context" not in result.payload
 
 
 async def test_unavailable_file_event_is_not_renderable(config):
@@ -806,6 +828,13 @@ def test_attachment_payload_rejects_text_only_fields(config, overrides):
         )
 
 
+async def test_attachment_payload_admits_decodable_bridge_context(config):
+    context = await rendered_file_context(config)
+    payload = attachment_payload(config, bridge_context=context)
+    validated = validate_payload(attachment_rendering(config, payload), config)
+    assert validated["bridge_context"] == context
+
+
 def test_attachment_payload_rejects_forged_or_malformed_references(config):
     with pytest.raises(AdapterPermanentError):
         validate_payload(
@@ -830,6 +859,12 @@ def test_attachment_payload_rejects_forged_or_malformed_references(config):
         )
 
 
+async def test_attachment_payload_rejects_undecodable_bridge_context(config):
+    payload = attachment_payload(config, bridge_context="not-json")
+    with pytest.raises(AdapterPermanentError):
+        validate_payload(attachment_rendering(config, payload), config)
+
+
 class StubContent:
     def __init__(self, result: Any) -> None:
         self.result = result
@@ -847,6 +882,7 @@ class StubSession:
         self.state = "healthy"
         self.uploads: list[dict[str, Any]] = []
         self.files: list[tuple[str, str, str]] = []
+        self.sent_contexts: list[object] = []
 
     async def start(self) -> None: ...
 
@@ -863,13 +899,19 @@ class StubSession:
         )
         return "https://upload.example.org/get/report.png"
 
-    async def send_file(self, to, message_type, url) -> str | None:
+    async def send_file(self, to, message_type, url, bridge_context=None) -> str | None:
         self.files.append((to, message_type, url))
+        self.sent_contexts.append(bridge_context)
         return "wire-file-id"
 
 
 async def deliver_attachment(
-    config, *, seam_enabled=True, content_result=None, session=None
+    config,
+    *,
+    seam_enabled=True,
+    content_result=None,
+    session=None,
+    payload_overrides=None,
 ):
     state, build = attachment_context(
         config,
@@ -884,7 +926,7 @@ async def deliver_attachment(
     adapter._mark_started(ctx)
     event = file_event(oob_stanza(body=FILE_URL), config)
     retained = retained_event(event, FILE_SHA, 9)
-    payload = attachment_payload(config)
+    payload = attachment_payload(config, **(payload_overrides or {}))
     result = RenderingResult(
         retained.event_id, "xmpp-test", config.rooms[0], payload, {}
     )
@@ -913,6 +955,24 @@ async def test_delivery_loads_retained_bytes_and_uploads_once(config):
     assert handoff.disposition == "transport_handoff"
     assert handoff.confirmation_level == "local_transport"
     assert handoff.native_message_id == "wire-file-id"
+
+
+async def test_delivery_forwards_decodable_bridge_context(config):
+    context = await rendered_file_context(config)
+    handoff, session, _state = await deliver_attachment(
+        config,
+        content_result=StoredAttachmentContent(FILE_SHA, 9, b"png-bytes"),
+        payload_overrides={"bridge_context": context},
+    )
+    assert session.sent_contexts == [context]
+
+
+async def test_delivery_omits_context_when_not_rendered(config):
+    handoff, session, _state = await deliver_attachment(
+        config,
+        content_result=StoredAttachmentContent(FILE_SHA, 9, b"png-bytes"),
+    )
+    assert session.sent_contexts == [None]
 
 
 async def test_delivery_without_policy_is_permanent(config):
