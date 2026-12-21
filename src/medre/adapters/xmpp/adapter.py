@@ -259,9 +259,7 @@ class XMPPAdapter(AdapterContract):
             return
         seam = ctx.attachments
         if seam is None or not seam.policy.enabled:
-            await self.publish_inbound(
-                with_unavailable_attachment(event, "policy_disabled")
-            )
+            await self._admit_unavailable(event, "policy_disabled")
             return
         try:
             async with seam.permits.acquire():
@@ -285,11 +283,12 @@ class XMPPAdapter(AdapterContract):
         )
 
     async def _admit_unavailable(self, event: "CanonicalEvent", reason: str) -> None:
-        """Admit one file event whose bytes could not be fetched.
+        """Admit one file event whose bytes were not fetched.
 
-        The descriptor is rewritten to the matching unavailable form before
-        the write: descriptor-only admission refuses declared and retained
-        descriptors alike.
+        Covers refused or failed transfers and the policy-disabled seam
+        alike. The descriptor is rewritten to the matching unavailable
+        form before the write: descriptor-only admission refuses declared
+        and retained descriptors alike.
         """
         ctx = self.ctx
         unavailable = with_unavailable_attachment(event, reason)

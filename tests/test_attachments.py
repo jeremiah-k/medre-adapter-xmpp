@@ -403,9 +403,11 @@ async def test_reference_without_policy_admits_descriptor_only(config):
     adapter._mark_started(ctx)
     await receive_file(adapter)
     assert fetches == []
-    assert state["admitted"] == []
-    assert len(state["published"]) == 1
-    event = state["published"][0]
+    assert state["published"] == []
+    assert len(state["admitted"]) == 1
+    event, provenance, attachment, result = state["admitted"][0]
+    assert provenance == "live"
+    assert attachment is None
     descriptor = attachment_descriptor_from_event_payload(event.payload)
     assert descriptor is not None
     assert descriptor.unavailable_reason == "policy_disabled"
