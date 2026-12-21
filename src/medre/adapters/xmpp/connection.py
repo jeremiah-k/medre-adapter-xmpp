@@ -446,6 +446,8 @@ class SlixConnection:
         message["id"] = native_id
         SubElement(message.xml, "{urn:xmpp:sid:0}origin-id", {"id": native_id})
         room = to
+        if room in self._typing_states:
+            SubElement(message.xml, "{" + CHATSTATES + "}active")
         future: asyncio.Future[str | None] | None = None
         if (
             message_type == "groupchat"
@@ -457,6 +459,8 @@ class SlixConnection:
         try:
             try:
                 self.client.send_raw(str(message))
+                if room in self._typing_states:
+                    self._typing_states[room] = "active"
             except Exception:
                 raise AdapterSendError("XMPP transport write failed") from None
             if message_type != "groupchat":

@@ -138,6 +138,28 @@ async def test_file_send_references_the_url_out_of_band(config):
     await connection_.close()
 
 
+async def test_file_send_carries_the_active_chatstate(config):
+    from unittest.mock import Mock
+    from xml.etree.ElementTree import fromstring
+
+    connection_ = connection(config)
+    client = connection_.client
+    transport = Mock()
+    client.transport = transport
+    connection_._typing_states[config.rooms[0]] = "composing"
+    connection_.ready.set_result(None)
+    await connection_.send_file(
+        config.rooms[0], "groupchat", "https://upload.example.org/get/report.png"
+    )
+    written = transport.write.call_args.args[0]
+    root = fromstring(b"<stream xmlns='jabber:client'>" + written + b"</stream>")[0]
+    chatstate = root.find("{http://jabber.org/protocol/chatstates}active")
+    assert chatstate is not None
+    assert connection_._typing_states[config.rooms[0]] == "active"
+    client.transport = None
+    await connection_.close()
+
+
 async def test_direct_file_send_returns_the_native_id(config):
     from unittest.mock import Mock
 
