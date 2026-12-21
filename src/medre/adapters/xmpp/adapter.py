@@ -240,7 +240,9 @@ class XMPPAdapter(AdapterContract):
         )
         if event is None:
             return
-        url = attachment_url_from_event(event)
+        url = attachment_url_from_event(
+            event, allowed_hosts=frozenset(self.config.allowed_attachment_hosts)
+        )
         if url is not None:
             await self._admit_attachment(event, url)
         else:
@@ -265,7 +267,9 @@ class XMPPAdapter(AdapterContract):
             async with seam.permits.acquire():
                 async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
                     data = await self._fetch(
-                        url, max_bytes=seam.policy.max_attachment_bytes
+                        url,
+                        max_bytes=seam.policy.max_attachment_bytes,
+                        allowed_hosts=frozenset(self.config.allowed_attachment_hosts),
                     )
         except asyncio.CancelledError:
             raise

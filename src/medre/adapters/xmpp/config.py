@@ -63,6 +63,7 @@ class XMPPConfig:
     origin_label: str = ""
     relay_prefix: str | None = None
     metadata_embedding: bool = True
+    allowed_attachment_hosts: tuple[str, ...] = ()
 
     def validate(self) -> XMPPConfig:
         """Reject invalid identities and controls before any native connection is opened."""
@@ -92,6 +93,22 @@ class XMPPConfig:
                 raise ValueError(f"{name} contains repeated JIDs")
         if set(self.rooms) & set(self.peers):
             raise ValueError("A JID cannot be both a room and a direct peer")
+        hosts = self.allowed_attachment_hosts
+        if not isinstance(hosts, tuple) or any(
+            not isinstance(item, str) for item in hosts
+        ):
+            raise ValueError("allowed_attachment_hosts must be a tuple of hosts")
+        for item in hosts:
+            if (
+                not item
+                or item != item.strip()
+                or item != item.lower()
+                or any(ord(c) <= 32 or ord(c) == 127 for c in item)
+            ):
+                raise ValueError(
+                    "allowed_attachment_hosts entries must be lowercase hosts "
+                    "without whitespace or controls"
+                )
         if not plain_text(self.nickname) or not self.nickname.strip():
             raise ValueError("nickname must be non-empty XML text")
         if (self.host is None) != (self.port is None):

@@ -39,6 +39,7 @@ from medre.adapters.xmpp.fake import FakeXMPPAdapter
 from medre.adapters.xmpp.renderer import XMPPRenderer
 from medre.adapters.xmpp.transfer import (
     AttachmentTransferError,
+    fetch_attachment_bytes,
     parse_attachment_url,
 )
 
@@ -239,6 +240,35 @@ def test_parse_attachment_url_survives_malformed_url_syntax():
     assert parse_attachment_url("http://[") is None
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8080/report.png",
+        "http://[::1]/report.png",
+        "http://169.254.169.254/latest/meta-data.png",
+        "http://10.1.2.3/report.png",
+        "http://192.168.1.10/report.png",
+        "http://100.64.1.1/report.png",
+    ],
+)
+def test_parse_attachment_url_rejects_private_or_link_local_hosts(url):
+    assert parse_attachment_url(url) is None
+
+
+def test_attachment_allowlist_permits_exact_literal_hosts():
+    parsed = parse_attachment_url(
+        "http://127.0.0.1:8080/report.png",
+        allowed_hosts=frozenset({"127.0.0.1"}),
+    )
+    assert parsed is not None
+    assert (
+        parse_attachment_url(
+            "http://[::1]/report.png", allowed_hosts=frozenset({"127.0.0.1"})
+        )
+        is None
+    )
+
+
 def test_parse_attachment_url_without_a_usable_name_has_none():
     parsed = parse_attachment_url("https://files.example.org/")
     assert parsed is not None
@@ -347,6 +377,22 @@ async def test_reference_without_a_usable_name_stays_a_file_event(config):
     assert declared.filename is None
 
 
+async def test_private_reference_falls_back_to_text_rules(config):
+    element = oob_stanza(
+        url="http://169.254.169.254/latest/meta-data", body="kept text"
+    )
+    event = XMPPCodec(config).decode(element, timestamp=NOW)
+    assert event is not None and event.event_kind == "message.created"
+    assert event.payload["body"] == "kept text"
+
+
+async def test_allowlisted_reference_still_decodes_to_a_file_event(config):
+    allowlisted = replace(config, allowed_attachment_hosts=("127.0.0.1",))
+    element = oob_stanza(url="http://127.0.0.1:8080/report.png", body=None)
+    event = XMPPCodec(allowlisted).decode(element, timestamp=NOW)
+    assert event is not None and event.event_kind == "message.file"
+
+
 async def test_malformed_reference_syntax_falls_back_to_text_rules(config):
     element = oob_stanza(url="https://[broken/file.png", body="kept text")
     event = XMPPCodec(config).decode(element, timestamp=NOW)
@@ -388,12 +434,153 @@ async def test_own_account_oob_echo_is_never_admitted(config):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.xmpp_sdk
+async def test_fetch_refuses_hosts_resolving_into_forbidden_ranges(monkeypatch):
+    import socket
+
+    loop = asyncio.get_running_loop()
+
+    async def private_resolution(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", port or 0))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", private_resolution)
+    with pytest.raises(AttachmentTransferError, match="forbidden network") as raised:
+        await fetch_attachment_bytes(
+            "http://files.internal.example.org/report.png", max_bytes=1024
+        )
+    assert raised.value.reason == "fetch_exhausted"
+
+
+@pytest.mark.xmpp_sdk
+async def test_private_resolution_admits_an_unavailable_descriptor(config, monkeypatch):
+    import socket
+
+    state, build = attachment_context(config)
+    ctx = await build()
+    loop = asyncio.get_running_loop()
+
+    async def private_resolution(host, port, *args, **kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.0.20", port or 0))
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", private_resolution)
+    adapter = XMPPAdapter(config)
+    adapter.ctx = ctx
+    adapter._mark_started(ctx)
+    await receive_file(adapter)
+    event, _provenance, attachment, _result = state["admitted"][0]
+    assert attachment is None
+    descriptor = attachment_descriptor_from_event_payload(event.payload)
+    assert descriptor is not None
+    assert descriptor.unavailable_reason == "fetch_exhausted"
+    await state["storage"].close()
+
+
+@pytest.mark.xmpp_sdk
+async def test_redirect_off_the_admissible_hosts_is_refused(monkeypatch):
+    import socket
+
+    from aiohttp import web
+
+    requests_seen: list[str] = []
+
+    async def redirect(request):
+        requests_seen.append(request.path_qs)
+        raise web.HTTPFound(
+            str(request.url.with_host("127.0.0.1").with_path("/private/report.png"))
+        )
+
+    app = web.Application()
+    app.router.add_get("/file", redirect)
+    runner = web.AppRunner(app)
+    loop = asyncio.get_running_loop()
+
+    async def loopback_resolution(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", loopback_resolution)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        with pytest.raises(AttachmentTransferError, match="admissible hosts") as raised:
+            await fetch_attachment_bytes(
+                f"http://files.example.org:{port}/file",
+                max_bytes=1024,
+                allowed_hosts=frozenset({"files.example.org"}),
+            )
+        assert raised.value.reason == "fetch_exhausted"
+        assert requests_seen == ["/file"]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.xmpp_sdk
+async def test_redirect_hop_budget_is_bounded(monkeypatch):
+    import socket
+
+    from aiohttp import web
+
+    requests_seen: list[str] = []
+
+    async def redirect(request):
+        requests_seen.append(request.path_qs)
+        raise web.HTTPFound(str(request.url.with_path("/file")))
+
+    app = web.Application()
+    app.router.add_get("/file", redirect)
+    runner = web.AppRunner(app)
+    loop = asyncio.get_running_loop()
+
+    async def loopback_resolution(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", loopback_resolution)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        with pytest.raises(AttachmentTransferError, match="hop budget") as raised:
+            await fetch_attachment_bytes(
+                f"http://files.example.org:{port}/file",
+                max_bytes=1024,
+                allowed_hosts=frozenset({"files.example.org"}),
+            )
+        assert raised.value.reason == "fetch_exhausted"
+        assert len(requests_seen) == 11
+    finally:
+        await runner.cleanup()
+
+
+async def test_attachment_allowlist_reaches_the_fetcher(config):
+    state, build = attachment_context(config)
+    ctx = await build()
+    seen: list[frozenset[str]] = []
+
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
+        seen.append(allowed_hosts)
+        return b"png-bytes"
+
+    allowlisted = replace(
+        config, allowed_attachment_hosts=("files.example.org", "127.0.0.1")
+    )
+    adapter = XMPPAdapter(allowlisted, fetcher=fetch)
+    adapter.ctx = ctx
+    adapter._mark_started(ctx)
+    await receive_file(adapter)
+    assert seen == [frozenset({"files.example.org", "127.0.0.1"})]
+    await state["storage"].close()
+
+
 async def test_live_reference_downloads_bounded_and_admits_bytes(config):
     state, build = attachment_context(config)
     ctx = await build()
     fetches: list[tuple[str, int]] = []
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         fetches.append((url, max_bytes))
         return b"png-bytes"
 
@@ -421,7 +608,7 @@ async def test_reference_without_policy_admits_descriptor_only(config):
     ctx = await build()
     fetches: list[tuple[str, int]] = []
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         fetches.append((url, max_bytes))
         return b"png-bytes"
 
@@ -446,7 +633,7 @@ async def test_failed_reference_transfer_admits_honest_descriptor(config, reason
     state, build = attachment_context(config)
     ctx = await build()
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         raise AttachmentTransferError("refused", reason=reason)
 
     adapter = XMPPAdapter(config, fetcher=fetch)
@@ -468,7 +655,7 @@ async def test_closed_transfer_gate_degrades_to_fetch_exhausted(config):
     ctx = await build()
     ctx.attachments.permits.close()
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         raise AssertionError("fetch must not run without a permit")
 
     adapter = XMPPAdapter(config, fetcher=fetch)
@@ -486,7 +673,7 @@ async def test_slow_reference_transfer_times_out_to_fetch_exhausted(config):
     state, build = attachment_context(config)
     ctx = await build()
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         await asyncio.sleep(2)
         return b"late"
 
@@ -505,7 +692,7 @@ async def test_oversized_downloaded_bytes_resolve_at_admission(config):
     state, build = attachment_context(config)
     ctx = await build()
 
-    async def fetch(url, *, max_bytes):
+    async def fetch(url, *, max_bytes, allowed_hosts=frozenset()):
         return b"x" * 5000
 
     adapter = XMPPAdapter(config, fetcher=fetch)

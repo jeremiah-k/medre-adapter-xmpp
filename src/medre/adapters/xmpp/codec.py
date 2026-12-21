@@ -89,7 +89,9 @@ def reply_fallback(stanza: Element, body: Element, text: str) -> tuple[str, str 
     return text[:first] + text[last:], quote or None
 
 
-def oob_attachment_url(stanza: Element) -> str | None:
+def oob_attachment_url(
+    stanza: Element, *, allowed_hosts: frozenset[str] = frozenset()
+) -> str | None:
     """Return the single bounded HTTP(S) reference an XEP-0066 stanza carries.
 
     Ambiguous or malformed references yield ``None`` so ordinary message
@@ -105,10 +107,16 @@ def oob_attachment_url(stanza: Element) -> str | None:
     raw = urls[0].text
     if not isinstance(raw, str) or not raw.strip():
         return None
-    return raw.strip() if parse_attachment_url(raw) is not None else None
+    return (
+        raw.strip()
+        if parse_attachment_url(raw, allowed_hosts=allowed_hosts) is not None
+        else None
+    )
 
 
-def attachment_url_from_event(event: CanonicalEvent) -> str | None:
+def attachment_url_from_event(
+    event: CanonicalEvent, *, allowed_hosts: frozenset[str] = frozenset()
+) -> str | None:
     """Read the bounded attachment reference a decoded file event carries."""
     native = event.metadata.native.data if event.metadata.native else {}
     xmpp = native.get("xmpp") if isinstance(native, dict) else None
@@ -116,7 +124,10 @@ def attachment_url_from_event(event: CanonicalEvent) -> str | None:
         return None
     url = xmpp.get("attachment_url")
     return (
-        url if isinstance(url, str) and parse_attachment_url(url) is not None else None
+        url
+        if isinstance(url, str)
+        and parse_attachment_url(url, allowed_hosts=allowed_hosts) is not None
+        else None
     )
 
 
@@ -190,8 +201,13 @@ class XMPPCodec:
             nickname = ""
         # An out-of-band file reference decides the event kind before body
         # rules: its caption body, when present, is never relayed as text.
-        oob_url = oob_attachment_url(stanza)
-        candidate = parse_attachment_url(oob_url) if oob_url is not None else None
+        allowed_hosts = frozenset(self.config.allowed_attachment_hosts)
+        oob_url = oob_attachment_url(stanza, allowed_hosts=allowed_hosts)
+        candidate = (
+            parse_attachment_url(oob_url, allowed_hosts=allowed_hosts)
+            if oob_url is not None
+            else None
+        )
         bodies = [child for child in stanza if child.tag == f"{{{CLIENT}}}body"]
         # Prefer an unqualified body over an arbitrary translated alternative.
         body = next(
