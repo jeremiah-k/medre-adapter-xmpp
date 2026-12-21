@@ -1163,17 +1163,21 @@ async def test_delivery_over_the_transfer_budget_is_permanent(config):
 
 
 async def test_delivery_timeout_is_transient(config):
+    """A closed transfer permit refuses delivery with the timeout contract."""
     state, build = attachment_context(config)
     ctx = await build()
     ctx.attachments.permits.close()
-    adapter = XMPPAdapter(config, session_factory=lambda *_: StubSession())
+    session = StubSession()
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
     adapter.ctx = ctx
+    adapter.session = session
     adapter._mark_started(ctx)
     payload = attachment_payload(config)
     result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
     try:
-        with pytest.raises(AdapterSendError):
+        with pytest.raises(AdapterSendError, match="timed out") as raised:
             await adapter.deliver(result)
+        assert raised.value.transient is True
     finally:
         await state["storage"].close()
 
