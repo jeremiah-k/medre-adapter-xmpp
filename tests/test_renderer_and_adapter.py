@@ -230,7 +230,7 @@ def test_capabilities_do_not_claim_unimplemented_protocol_features():
         == CAPABILITIES.reactions
         == "unsupported"
     )
-    assert not CAPABILITIES.attachments
+    assert CAPABILITIES.attachments
     assert not CAPABILITIES.identity_encryption
     assert not CAPABILITIES.presence
 

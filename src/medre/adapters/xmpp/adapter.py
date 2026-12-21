@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
@@ -17,15 +18,26 @@ from medre.core.contracts.adapter import (
     AdapterSendError,
 )
 from medre.core.contracts.typing import TypingActivity, TypingUpdate
+from medre.core.ingress import (
+    InboundAttachmentContent,
+)
 from medre.core.rendering.renderer import RenderingResult
 from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
 
 from .bridge_context import decode_context
-from .codec import InboundStanza, XMPPCodec
+from .codec import (
+    InboundStanza,
+    XMPPCodec,
+    attachment_url_from_event,
+    with_unavailable_attachment,
+)
 from .config import XMPPConfig, plain_text
 from .startup_info import build_startup_info
+from .transfer import AttachmentTransferError, fetch_attachment_bytes
 
 if TYPE_CHECKING:
+    from medre.core.events.canonical import CanonicalEvent
+
     from .session import XMPPSession
 
 CAPABILITIES = AdapterCapabilities(
@@ -36,7 +48,7 @@ CAPABILITIES = AdapterCapabilities(
     reactions="unsupported",
     edits="unsupported",
     deletes="unsupported",
-    attachments=False,
+    attachments=True,
     metadata_fields=True,
     store_and_forward=False,
     direct_messages=True,
@@ -120,6 +132,7 @@ class XMPPAdapter(AdapterContract):
         config: XMPPConfig,
         *,
         session_factory: Callable[..., XMPPSession] | None = None,
+        fetcher: Callable[..., Awaitable[bytes]] | None = None,
     ) -> None:
         super().__init__()
         self.config = config.validate()
@@ -129,6 +142,7 @@ class XMPPAdapter(AdapterContract):
         self.ctx: AdapterContext | None = None
         self.session: XMPPSession | None = None
         self._session_factory = session_factory
+        self._fetch = fetcher or fetch_attachment_bytes
         self._health_epoch = 0
         self._health_active = False
         self._reported_health: str | None = None
@@ -179,8 +193,65 @@ class XMPPAdapter(AdapterContract):
             trusted_rooms=packet.trusted_rooms,
             transport_encrypted=packet.transport_encrypted,
         )
-        if event is not None:
+        if event is None:
+            return
+        url = attachment_url_from_event(event)
+        if url is not None:
+            await self._admit_attachment(event, url)
+        else:
             await self.publish_inbound(event)
+
+    async def _admit_attachment(self, event: "CanonicalEvent", url: str) -> None:
+        """Fetch a referenced file under seam budgets and admit it durably.
+
+        Without an enabled seam the reference admits as an explicit
+        ``policy_disabled`` descriptor; a refused or failed transfer
+        degrades the event to the matching unavailable descriptor and
+        never blocks the ingress queue on the source's behalf.
+        """
+        ctx = self.ctx
+        if ctx is None:
+            return
+        seam = ctx.attachments
+        if seam is None or not seam.policy.enabled:
+            await self.publish_inbound(
+                with_unavailable_attachment(event, "policy_disabled")
+            )
+            return
+        try:
+            async with seam.permits.acquire():
+                async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
+                    data = await self._fetch(
+                        url, max_bytes=seam.policy.max_attachment_bytes
+                    )
+        except asyncio.CancelledError:
+            raise
+        except AttachmentTransferError as error:
+            await self._admit_unavailable(event, error.reason)
+            return
+        except Exception as error:
+            ctx.logger.warning(
+                "XMPP attachment fetch failed (%s)", type(error).__name__
+            )
+            await self._admit_unavailable(event, "fetch_exhausted")
+            return
+        await self.admit_inbound(
+            event, "live", attachment=InboundAttachmentContent(data=data)
+        )
+
+    async def _admit_unavailable(self, event: "CanonicalEvent", reason: str) -> None:
+        """Admit one file event whose bytes could not be fetched.
+
+        The descriptor is rewritten to the matching unavailable form before
+        the write: descriptor-only admission refuses declared and retained
+        descriptors alike.
+        """
+        ctx = self.ctx
+        unavailable = with_unavailable_attachment(event, reason)
+        if ctx is not None and ctx.admit_inbound is not None:
+            await self.admit_inbound(unavailable, "live")
+        else:
+            await self.publish_inbound(unavailable)
 
     async def _receive_typing(self, activity: TypingActivity) -> None:
         """Publish live optional state through the source-bound transient sink."""

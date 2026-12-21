@@ -9,14 +9,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from xml.etree.ElementTree import Element
 
+from medre.core.events.attachments import (
+    ATTACHMENT_PAYLOAD_KEY,
+    AttachmentDescriptor,
+    declared_descriptor_from_event_payload,
+)
 from medre.core.events.canonical import CanonicalEvent, EventRelation, NativeRef
 from medre.core.events.metadata import EventMetadata, NativeMetadata, TransportMetadata
 
 from .bridge_context import extract_context
 from .config import XMPPConfig, bare_jid, plain_text
 from .styling import NAMESPACE, from_text
+from .transfer import parse_attachment_url
 
 CLIENT = "jabber:client"
+OOB_NAMESPACE = "jabber:x:oob"
 # Mutations require ownership and target binding. Never relay their bodies as
 # fresh text messages merely because a peer includes a compatibility body.
 MUTATIONS = frozenset(
@@ -82,6 +89,49 @@ def reply_fallback(stanza: Element, body: Element, text: str) -> tuple[str, str 
     return text[:first] + text[last:], quote or None
 
 
+def oob_attachment_url(stanza: Element) -> str | None:
+    """Return the single bounded HTTP(S) reference an XEP-0066 stanza carries.
+
+    Ambiguous or malformed references yield ``None`` so ordinary message
+    rules apply: one ``<x/>`` element with exactly one childless ``<url/>``
+    whose text parses as an attachment candidate.
+    """
+    references = stanza.findall(f"{{{OOB_NAMESPACE}}}x")
+    if len(references) != 1:
+        return None
+    urls = references[0].findall(f"{{{OOB_NAMESPACE}}}url")
+    if len(urls) != 1 or list(urls[0]):
+        return None
+    raw = urls[0].text
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw.strip() if parse_attachment_url(raw) is not None else None
+
+
+def attachment_url_from_event(event: CanonicalEvent) -> str | None:
+    """Read the bounded attachment reference a decoded file event carries."""
+    native = event.metadata.native.data if event.metadata.native else {}
+    xmpp = native.get("xmpp") if isinstance(native, dict) else None
+    if not isinstance(xmpp, dict):
+        return None
+    url = xmpp.get("attachment_url")
+    return (
+        url if isinstance(url, str) and parse_attachment_url(url) is not None else None
+    )
+
+
+def with_unavailable_attachment(event: CanonicalEvent, reason: str) -> CanonicalEvent:
+    """Rewrite a decoded file event's declared descriptor as unavailable."""
+    import msgspec
+
+    descriptor = declared_descriptor_from_event_payload(event.payload)
+    if descriptor is None:
+        return event
+    payload = dict(event.payload)
+    payload[ATTACHMENT_PAYLOAD_KEY] = descriptor.with_unavailable(reason).to_payload()
+    return msgspec.structs.replace(event, payload=payload)
+
+
 @dataclass(frozen=True, slots=True)
 class InboundStanza:
     """Native XML and the discovery evidence of its receiving connection."""
@@ -138,6 +188,10 @@ class XMPPCodec:
             # Bare JIDs retain a single conversation across changing resources.
             sender = sender_bare
             nickname = ""
+        # An out-of-band file reference decides the event kind before body
+        # rules: its caption body, when present, is never relayed as text.
+        oob_url = oob_attachment_url(stanza)
+        candidate = parse_attachment_url(oob_url) if oob_url is not None else None
         bodies = [child for child in stanza if child.tag == f"{{{CLIENT}}}body"]
         # Prefer an unqualified body over an arbitrary translated alternative.
         body = next(
@@ -148,15 +202,18 @@ class XMPPCodec:
             ),
             bodies[0] if bodies else None,
         )
-        if body is None or list(body):
+        if oob_url is not None:
+            text = None
+        elif body is None or list(body):
             return None
-        text = body.text or ""
-        if (
-            not text.strip()
-            or not plain_text(text)
-            or len(text.encode("utf-8")) > self.config.max_text_bytes
-        ):
-            return None
+        else:
+            text = body.text or ""
+            if (
+                not text.strip()
+                or not plain_text(text)
+                or len(text.encode("utf-8")) > self.config.max_text_bytes
+            ):
+                return None
         native_id = stanza.get("id") or None
         if native_id and (
             len(native_id.encode("utf-8")) > 1024 or not native_id.strip()
@@ -204,7 +261,8 @@ class XMPPCodec:
         replies = stanza.findall("{urn:xmpp:reply:0}reply")
         reply_id = replies[0].get("id") if len(replies) == 1 else None
         if (
-            reply_id is not None
+            text is not None
+            and reply_id is not None
             and reply_id.strip()
             and len(reply_id.encode("utf-8")) <= 1024
             and (kind != "groupchat" or conversation in trusted_rooms)
@@ -236,6 +294,60 @@ class XMPPCodec:
                 and len(value.encode("utf-8")) <= 1024
             ):
                 occupant_id = value
+        if oob_url is not None:
+            assert candidate is not None
+            declared = AttachmentDescriptor(
+                kind=candidate.kind,
+                filename=candidate.filename,
+                mime_type=candidate.mime_type,
+            ).to_declared_payload()
+            payload: dict[str, object] = {"attachment": declared}
+            if candidate.filename is not None:
+                payload["body"] = candidate.filename
+            return CanonicalEvent(
+                event_id=event_id,
+                event_kind="message.file",
+                schema_version=1,
+                timestamp=timestamp,
+                source_adapter=self.config.adapter_id,
+                source_transport_id=sender,
+                source_channel_id=conversation,
+                parent_event_id=None,
+                lineage=(),
+                relations=relations,
+                payload=payload,
+                source_native_ref=(
+                    NativeRef(self.config.adapter_id, conversation, ref_id)
+                    if ref_id
+                    else None
+                ),
+                metadata=EventMetadata(
+                    transport=TransportMetadata(
+                        protocol="xmpp",
+                        substrate="ip",
+                        transport_encrypted=transport_encrypted,
+                    ),
+                    native=NativeMetadata(
+                        data={
+                            "xmpp": {
+                                "schema_version": 1,
+                                "sender_jid": sender,
+                                "nickname": nickname or None,
+                                "message_type": kind,
+                                "stanza_id": native_id,
+                                "origin_id": origin_id,
+                                "room_stanza_id": room_id,
+                                "occupant_id": occupant_id,
+                                "attachment_url": oob_url,
+                                "public_facts": {
+                                    "message_type": kind,
+                                    "stanza_id_trusted": room_id is not None,
+                                },
+                            }
+                        }
+                    ),
+                ),
+            )
         return CanonicalEvent(
             event_id=event_id,
             event_kind="message.created",
