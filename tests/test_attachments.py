@@ -780,5 +780,101 @@ async def test_fake_delivery_timeout_is_transient(config):
         with pytest.raises(AdapterSendError) as raised:
             await adapter.deliver(result)
         assert raised.value.transient is True
+        assert adapter.delivered_attachments == []
+        assert adapter.delivered_payloads == []
+        assert adapter.diagnostics()["delivered"] == 0
+    finally:
+        await state["storage"].close()
+
+
+async def test_fake_text_delivery_mirrors_the_real_handoff_claim(config):
+    """The fake's handoff carries the real adapter's local-transport claim."""
+    state, build = attachment_context(config)
+    ctx = await build()
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = {"to": config.rooms[0], "type": "groupchat", "body": "hello"}
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        handoff = await adapter.deliver(result)
+        assert handoff.disposition == "transport_handoff"
+        assert handoff.confirmation_level == "local_transport"
+        assert adapter.diagnostics()["delivered"] == 1
+    finally:
+        await state["storage"].close()
+
+
+async def test_fake_delivery_records_the_measured_file_fact(config):
+    """A successful file delivery counts like text and records measured facts."""
+    state, build = attachment_context(
+        config,
+        content=StubContent(StoredAttachmentContent(FILE_SHA, 9, b"png-bytes")),
+    )
+    ctx = await build()
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        handoff = await adapter.deliver(result)
+        assert handoff.disposition == "transport_handoff"
+        assert handoff.confirmation_level == "local_transport"
+        assert handoff.native_channel_id == config.rooms[0]
+        assert adapter.delivered_attachments == [
+            {
+                "event_id": "event-1",
+                "target": config.rooms[0],
+                "content_ref": FILE_SHA,
+                "filename": "Path report.png",
+                "mime_type": "image/png",
+                "size_bytes": 9,
+                "url": f"fake-xmpp-attachment:{FILE_SHA}",
+            }
+        ]
+        assert len(adapter.delivered_payloads) == 1
+        assert adapter.diagnostics()["delivered"] == 1
+    finally:
+        await state["storage"].close()
+
+
+async def test_fake_delivery_over_the_transfer_budget_is_permanent(config):
+    """Retained bytes beyond the transfer budget refuse permanently, unrecorded."""
+    state, build = attachment_context(
+        config,
+        content=StubContent(StoredAttachmentContent(FILE_SHA, 5000, b"x" * 5000)),
+    )
+    ctx = await build()
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        with pytest.raises(AdapterPermanentError):
+            await adapter.deliver(result)
+        assert adapter.delivered_attachments == []
+        assert adapter.delivered_payloads == []
+        assert adapter.diagnostics()["delivered"] == 0
+    finally:
+        await state["storage"].close()
+
+
+async def test_fake_delivery_with_missing_content_is_permanent(config):
+    """Missing retained content fails permanently through the fake seam."""
+    state, build = attachment_context(
+        config,
+        content=StubContent(
+            AttachmentContentUnavailableError("gone", reason="content_missing")
+        ),
+    )
+    ctx = await build()
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        with pytest.raises(AdapterPermanentError):
+            await adapter.deliver(result)
+        assert adapter.delivered_attachments == []
+        assert adapter.delivered_payloads == []
     finally:
         await state["storage"].close()

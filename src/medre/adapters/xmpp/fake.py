@@ -1,8 +1,9 @@
 """SDK-free pipeline fake with the real codec and native payload validation."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
+from typing import cast
 from uuid import uuid4
 from xml.etree.ElementTree import Element, SubElement
 
@@ -89,25 +90,27 @@ class FakeXMPPAdapter(XMPPAdapter):
         if not self._started:
             raise AdapterSendError("XMPP fake is not started")
         if "attachment" in result.payload:
-            return await self._deliver_attachment(result)
+            return await self._record_attachment(result)
         self.delivered_payloads.append(result)
         if len(self.delivered_payloads) > 1000:
             del self.delivered_payloads[:-1000]
         return AdapterHandoffResult(
+            disposition="transport_handoff",
+            confirmation_level="local_transport",
             native_message_id=f"fake-xmpp-{uuid4().hex}",
             native_channel_id=result.target_channel,
             note="SDK-free fake; no native delivery",
         )
 
-    async def _deliver_attachment(
-        self, result: RenderingResult
-    ) -> AdapterHandoffResult:
+    async def _record_attachment(self, result: RenderingResult) -> AdapterHandoffResult:
         """Load retained bytes through the seam without any network transfer.
 
         The fake exercises the same seam contract as the live adapter: an
-        enabled seam must resolve the rendered content reference, and the
-        recorded fact carries the measured retained size and the fake
-        reference URL a recipient would have fetched.
+        enabled seam must resolve the rendered content reference under one
+        transfer permit and the policy deadline, retained bytes beyond the
+        transfer budget fail permanently, and the recorded fact carries the
+        measured retained size and the fake reference URL a recipient would
+        have fetched. Only the network upload stays live-tier behavior.
         """
         from medre.core.ingress import (
             AttachmentContentUnavailableError,
@@ -120,19 +123,18 @@ class FakeXMPPAdapter(XMPPAdapter):
             raise AdapterPermanentError(
                 "XMPP attachment delivery requires enabled attachment policy"
             )
-        descriptor = result.payload["attachment"]
-        if not isinstance(descriptor, dict) or not isinstance(
-            descriptor.get("content_ref"), str
-        ):
-            raise AdapterPermanentError("Invalid fake XMPP attachment reference")
-        content_ref = descriptor["content_ref"]
-        assert isinstance(content_ref, str)
+        descriptor = cast(Mapping[str, object], result.payload["attachment"])
+        content_ref = cast(str, descriptor["content_ref"])
         try:
             async with seam.permits.acquire():
                 async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
                     stored = await seam.content.load_for_event(
                         result.event_id, content_ref
                     )
+                    if stored.size_bytes > seam.policy.max_attachment_bytes:
+                        raise AdapterPermanentError(
+                            "XMPP attachment exceeds the configured transfer budget"
+                        )
         except AttachmentContentUnavailableError:
             raise AdapterPermanentError(
                 "XMPP attachment content is not loadable"
@@ -152,7 +154,14 @@ class FakeXMPPAdapter(XMPPAdapter):
         )
         if len(self.delivered_attachments) > 1000:
             del self.delivered_attachments[:-1000]
+        # Record the handoff only after the seam leg succeeded, so a failed
+        # or retried delivery never inflates the delivered diagnostics.
+        self.delivered_payloads.append(result)
+        if len(self.delivered_payloads) > 1000:
+            del self.delivered_payloads[:-1000]
         return AdapterHandoffResult(
+            disposition="transport_handoff",
+            confirmation_level="local_transport",
             native_message_id=f"fake-xmpp-{uuid4().hex}",
             native_channel_id=result.target_channel,
             note="SDK-free fake; retained bytes resolved through the seam, no upload",
