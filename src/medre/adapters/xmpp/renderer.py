@@ -6,9 +6,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from medre.adapters.metadata import project_source_fields
+from medre.core.events.attachments import (
+    ATTACHMENT_PAYLOAD_KEY,
+    AttachmentDescriptorError,
+    attachment_descriptor_from_event_payload,
+)
 from medre.core.events.canonical import CanonicalEvent
 from medre.core.events.text import StyledText, TextSpan, select_message_body
 from medre.core.rendering.attribution import (
+    RelayAttribution,
     format_checked_relay_prefix,
     format_default_relay_prefix,
     resolve_relay_attribution,
@@ -37,15 +43,51 @@ class XMPPRenderer:
         self.source_attribution = dict(source_attribution or {})
 
     def can_render(self, event: CanonicalEvent, ctx: RenderingContext) -> bool:
-        return (
+        if not (
             ctx.target_platform == "xmpp"
             and ctx.target_adapter in self.configs
             and ctx.delivery_strategy != "skip"
-            and (
-                event.event_kind in {"message.created", "message.text"}
-                or (ctx.delivery_strategy == "fallback_text" and bool(event.relations))
+        ):
+            return False
+        if event.event_kind in {"message.created", "message.text"}:
+            return True
+        if event.event_kind == "message.file":
+            # Only retained content can travel: an unavailable descriptor has
+            # no bytes, and a degraded text rendering would invent a body.
+            return (
+                ctx.delivery_strategy == "direct"
+                and self._retained_descriptor(event) is not None
             )
+        return ctx.delivery_strategy == "fallback_text" and bool(event.relations)
+
+    def _relay_attribution(
+        self, event: CanonicalEvent, ctx: RenderingContext
+    ) -> RelayAttribution:
+        """Resolve the shared relay attribution facts for one rendered event."""
+        attr_config = self.source_attribution.get(event.source_adapter)
+        native = dict(event.metadata.native.data) if event.metadata.native else {}
+        projected = project_source_fields(
+            native,
+            source_adapter=event.source_adapter,
+            source_transport_id=event.source_transport_id,
+            platform_hint=getattr(attr_config, "platform", None),
         )
+        return resolve_relay_attribution(
+            event,
+            source_origin_label=ctx.source_origin_label,
+            configured_origin_label=getattr(attr_config, "origin_label", None),
+            source_attribution=ctx.source_attribution,
+            projected_fields=projected,
+        )
+
+    @staticmethod
+    def _retained_descriptor(event: CanonicalEvent):
+        """Return the event's descriptor when it references retained bytes."""
+        try:
+            descriptor = attachment_descriptor_from_event_payload(event.payload)
+        except AttachmentDescriptorError:
+            return None
+        return descriptor if descriptor is not None and descriptor.retained else None
 
     async def render(
         self, event: CanonicalEvent, ctx: RenderingContext
@@ -60,6 +102,8 @@ class XMPPRenderer:
         ):
             raise ValueError("XMPP rendering requires a configured bare JID channel")
         message_type = config.message_type(ctx.target_channel)
+        if event.event_kind == "message.file":
+            return self._render_file(event, ctx, config, message_type)
         text = select_message_body(event.payload)
         reply_relations = [
             rel for rel in event.relations if rel.relation_type == "reply"
@@ -108,21 +152,7 @@ class XMPPRenderer:
                 text = degraded
         if not text.strip():
             raise ValueError("XMPP message body must not be empty")
-        attr_config = self.source_attribution.get(event.source_adapter)
-        native = dict(event.metadata.native.data) if event.metadata.native else {}
-        projected = project_source_fields(
-            native,
-            source_adapter=event.source_adapter,
-            source_transport_id=event.source_transport_id,
-            platform_hint=getattr(attr_config, "platform", None),
-        )
-        attr = resolve_relay_attribution(
-            event,
-            source_origin_label=ctx.source_origin_label,
-            configured_origin_label=getattr(attr_config, "origin_label", None),
-            source_attribution=ctx.source_attribution,
-            projected_fields=projected,
-        )
+        attr = self._relay_attribution(event, ctx)
         prefix_template = config.relay_prefix
         if prefix_template is None:
             prefix = format_default_relay_prefix(attr, target_platform="xmpp")
@@ -242,6 +272,48 @@ class XMPPRenderer:
                 if fallback
                 else None
             ),
+        )
+
+    def _render_file(
+        self,
+        event: CanonicalEvent,
+        ctx: RenderingContext,
+        config: XMPPConfig,
+        message_type: str,
+    ) -> RenderingResult:
+        """Render one retained attachment as an upload reference payload.
+
+        The wire URL exists only after the upload completes inside the
+        adapter's delivery, so the payload carries the retained content
+        reference and descriptor facts without a body.
+        """
+        descriptor = self._retained_descriptor(event)
+        if descriptor is None:
+            raise ValueError("XMPP attachment rendering requires retained content")
+        attachment: dict[str, object] = {"content_ref": descriptor.content_ref}
+        if descriptor.filename is not None:
+            attachment["filename"] = descriptor.filename
+        if descriptor.mime_type is not None:
+            attachment["mime_type"] = descriptor.mime_type
+        payload: dict[str, object] = {
+            "to": ctx.target_channel,
+            "type": message_type,
+            ATTACHMENT_PAYLOAD_KEY: attachment,
+        }
+        if config.metadata_embedding:
+            # The same bounded claims the text path embeds, without a quote
+            # span: file payloads carry no degraded relations to disclaim.
+            context = encode_context(
+                build_bridge_context(event, self._relay_attribution(event, ctx))
+            )
+            if context is not None:
+                payload["bridge_context"] = context
+        return RenderingResult(
+            event_id=event.event_id,
+            target_adapter=ctx.target_adapter,
+            target_channel=ctx.target_channel,
+            payload=payload,
+            metadata={"xmpp": {"format": "http-upload-reference"}},
         )
 
 

@@ -45,6 +45,14 @@ class _SessionConnection(Protocol):
 
     async def send(self, payload: Mapping[str, str]) -> str | None: ...
 
+    async def upload_file(
+        self, data: bytes, *, filename: str | None, mime_type: str | None
+    ) -> str: ...
+
+    async def send_file(
+        self, to: str, message_type: str, url: str, bridge_context: object | None = None
+    ) -> str | None: ...
+
     async def send_typing(self, update: TypingUpdate) -> None: ...
 
 
@@ -235,6 +243,26 @@ class XMPPSession:
         if not self._accepting or self.state != "healthy" or connection is None:
             raise AdapterSendError("XMPP typing session is not ready")
         await connection.send_typing(update)
+
+    async def upload_file(
+        self, data: bytes, *, filename: str | None, mime_type: str | None
+    ) -> str:
+        """Transfer one retained blob through the session's upload service."""
+        connection = self._connection
+        if not self._accepting or self.state != "healthy" or connection is None:
+            raise AdapterSendError("XMPP upload session is not ready")
+        return await connection.upload_file(
+            data, filename=filename, mime_type=mime_type
+        )
+
+    async def send_file(
+        self, to: str, message_type: str, url: str, bridge_context: object | None = None
+    ) -> str | None:
+        """Reference one uploaded file out of band with the session's echo rules."""
+        connection = self._connection
+        if not self._accepting or self.state != "healthy" or connection is None:
+            raise AdapterSendError("XMPP session is not ready")
+        return await connection.send_file(to, message_type, url, bridge_context)
 
     async def _run(self) -> None:
         """Observe cancellation across connection setup, cleanup and reconnect backoff."""

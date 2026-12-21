@@ -116,10 +116,11 @@ accounts.
 ### Behavior and evidence
 
 Text, destination-scoped native replies with readable fallback, source
-attribution, and opt-in negotiated typing are supported. Delayed history,
-self echoes, unsupported mutation bodies, and bodyless controls are
-excluded. This live bridge does not retrieve offline messages or room
-archives. Attachments, OMEMO, read receipts, and puppeting are unsupported.
+attribution, opt-in negotiated typing, and bounded attachment references are
+supported. Delayed history, self echoes, unsupported mutation bodies, and
+bodyless controls are excluded. This live bridge does not retrieve offline
+messages or room archives. OMEMO, read receipts, and puppeting are
+unsupported.
 
 A successful send confirms a local TLS transport write. A correlated
 own-room echo can supply a native reply reference; it does not prove
@@ -127,20 +128,21 @@ recipient delivery.
 
 ## Options
 
-| Key                       | Default                      | What it changes                                          | When to touch it                              |
-| ------------------------- | ---------------------------- | -------------------------------------------------------- | --------------------------------------------- |
-| `rooms`                   | empty                        | MUC bare JIDs the adapter joins and accepts inbound from | Every bridged room; exact lowercase bare JIDs |
-| `peers`                   | empty                        | Direct-contact bare JIDs accepted inbound                | Direct conversations; never also in `rooms`   |
-| `nickname`                | `medre`                      | MUC occupant nickname                                    | Collision in a configured room                |
-| `host`                    | DNS SRV discovery            | Explicit connection host, supplied together with `port`  | Non-SRV deployments                           |
-| `port`                    | DNS SRV discovery            | Explicit connection port, supplied together with `host`  | Non-SRV deployments                           |
-| `connect_timeout_seconds` | `30.0`                       | Bound for the initial connection                         | Slow servers                                  |
-| `reconnect_delay_seconds` | `5.0`                        | Base delay between reconnect attempts                    | Server-directed reconnect pacing              |
-| `max_text_bytes`          | `16384`                      | UTF-8 byte budget for rendered outbound text             | Server message-size limits                    |
-| `inbound_queue_size`      | `100`                        | Adapter-local inbound queue capacity                     | Bursty rooms                                  |
-| `origin_label`            | empty                        | Prefix identifying this origin on the other side         | Labeling in mixed bridges                     |
-| `relay_prefix`            | unset (composed attribution) | Custom rendering template for relayed text               | Custom presentation                           |
-| `metadata_embedding`      | `true`                       | Whether MEDRE metadata is embedded in outbound messages  | Presentation changes                          |
+| Key                        | Default                      | What it changes                                                    | When to touch it                              |
+| -------------------------- | ---------------------------- | ------------------------------------------------------------------ | --------------------------------------------- |
+| `rooms`                    | empty                        | MUC bare JIDs the adapter joins and accepts inbound from           | Every bridged room; exact lowercase bare JIDs |
+| `peers`                    | empty                        | Direct-contact bare JIDs accepted inbound                          | Direct conversations; never also in `rooms`   |
+| `nickname`                 | `medre`                      | MUC occupant nickname                                              | Collision in a configured room                |
+| `host`                     | DNS SRV discovery            | Explicit connection host, supplied together with `port`            | Non-SRV deployments                           |
+| `port`                     | DNS SRV discovery            | Explicit connection port, supplied together with `host`            | Non-SRV deployments                           |
+| `connect_timeout_seconds`  | `30.0`                       | Bound for the initial connection                                   | Slow servers                                  |
+| `reconnect_delay_seconds`  | `5.0`                        | Base delay between reconnect attempts                              | Server-directed reconnect pacing              |
+| `max_text_bytes`           | `16384`                      | UTF-8 byte budget for rendered outbound text                       | Server message-size limits                    |
+| `inbound_queue_size`       | `100`                        | Adapter-local inbound queue capacity                               | Bursty rooms                                  |
+| `origin_label`             | empty                        | Prefix identifying this origin on the other side                   | Labeling in mixed bridges                     |
+| `relay_prefix`             | unset (composed attribution) | Custom rendering template for relayed text                         | Custom presentation                           |
+| `metadata_embedding`       | `true`                       | Whether MEDRE metadata is embedded in outbound messages            | Presentation changes                          |
+| `allowed_attachment_hosts` | empty (public hosts only)    | Exact lowercase hosts that may serve inbound attachment references | Self-hosted upload services on private ranges |
 
 The `relay_prefix` default (`None`) does not disable attribution: the
 renderer composes the origin-code prefix `[origin-code] sender/origin-label: `

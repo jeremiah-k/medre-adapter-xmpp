@@ -54,11 +54,27 @@ def test_conversations_reject_ambiguous_addresses(jid):
         {"nickname": ""},
         {"relay_prefix": "\x00"},
         {"jid": "bot@example.org/"},
+        {"allowed_attachment_hosts": ["127.0.0.1"]},
+        {"allowed_attachment_hosts": (42,)},
+        {"allowed_attachment_hosts": ("",)},
+        {"allowed_attachment_hosts": ("Files.Example.Org",)},
+        {"allowed_attachment_hosts": ("files.example.org ",)},
+        {"allowed_attachment_hosts": ("files\x1f.example.org",)},
     ],
 )
 def test_invalid_config_is_rejected(config, updates):
     with pytest.raises(ValueError):
         replace(config, **updates).validate()
+
+
+def test_attachment_allowlist_validates_lowercase_hosts(config):
+    validated = replace(
+        config, allowed_attachment_hosts=("files.example.org", "127.0.0.1")
+    ).validate()
+    assert validated.allowed_attachment_hosts == (
+        "files.example.org",
+        "127.0.0.1",
+    )
 
 
 def test_credentials_are_redacted_and_destinations_are_explicit(config):
