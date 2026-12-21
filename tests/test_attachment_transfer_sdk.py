@@ -61,6 +61,15 @@ async def test_upload_http_failure_is_transient(config, monkeypatch):
     assert failure.value.transient is True
 
 
+async def test_upload_transport_failure_is_transient(config, monkeypatch):
+    from aiohttp import ServerDisconnectedError
+
+    with pytest.raises(AdapterSendError) as failure:
+        await refuse_upload(config, ServerDisconnectedError(), monkeypatch)
+    assert failure.value.transient is True
+    assert "ServerDisconnectedError" in str(failure.value)
+
+
 async def test_upload_slot_timeout_is_transient(config, monkeypatch):
     from slixmpp.exceptions import IqTimeout
 

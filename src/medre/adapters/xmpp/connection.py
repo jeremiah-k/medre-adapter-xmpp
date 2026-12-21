@@ -378,6 +378,7 @@ class SlixConnection:
             raise AdapterSendError("XMPP session is not ready")
         from io import BytesIO
 
+        from aiohttp import ClientError
         from slixmpp.exceptions import IqError, IqTimeout
         from slixmpp.plugins.xep_0363 import (
             FileTooBig,
@@ -400,6 +401,10 @@ class SlixConnection:
             ) from None
         except HTTPError as error:
             raise AdapterSendError(f"XMPP upload failed over HTTP: {error}") from None
+        except (ClientError, OSError) as error:
+            raise AdapterSendError(
+                f"XMPP upload failed over HTTP: {type(error).__name__}"
+            ) from error
         except IqTimeout as error:
             raise AdapterSendError("XMPP upload slot request timed out") from error
         except IqError as error:
