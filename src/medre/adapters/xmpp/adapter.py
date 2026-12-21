@@ -373,6 +373,12 @@ class XMPPAdapter(AdapterContract):
             raise AdapterPermanentError(
                 "XMPP attachment delivery requires enabled attachment policy"
             )
+        # One read of the transport owner before the first await: stop() may
+        # retire the session while this delivery is suspended, and the send
+        # must keep addressing the session it started with.
+        session = self.session
+        if session is None:
+            raise AdapterSendError("XMPP adapter is not started")
         descriptor = cast(Mapping[str, object], payload["attachment"])
         content_ref = cast(str, descriptor["content_ref"])
         try:
@@ -385,7 +391,7 @@ class XMPPAdapter(AdapterContract):
                         raise AdapterPermanentError(
                             "XMPP attachment exceeds the configured transfer budget"
                         )
-                    url = await self.session.upload_file(
+                    url = await session.upload_file(
                         stored.data,
                         filename=cast(str | None, descriptor.get("filename")),
                         mime_type=cast(str | None, descriptor.get("mime_type")),
@@ -396,7 +402,7 @@ class XMPPAdapter(AdapterContract):
             ) from None
         except (TimeoutError, AttachmentTransferPermitTimeoutError) as error:
             raise AdapterSendError("XMPP attachment transfer timed out") from error
-        return await self.session.send_file(
+        return await session.send_file(
             cast(str, payload["to"]),
             cast(str, payload["type"]),
             url,

@@ -975,6 +975,47 @@ async def test_delivery_omits_context_when_not_rendered(config):
     assert session.sent_contexts == [None]
 
 
+async def test_stop_during_a_blocked_upload_keeps_a_typed_error(config):
+    """A session retired mid-delivery surfaces the captured transport's error."""
+    state, build = attachment_context(
+        config,
+        content=StubContent(StoredAttachmentContent(FILE_SHA, 9, b"png-bytes")),
+    )
+    ctx = await build()
+    session = StubSession()
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def blocked_upload(data, *, filename=None, mime_type=None):
+        session.uploads.append(
+            {"data": data, "filename": filename, "mime_type": mime_type}
+        )
+        started.set()
+        await gate.wait()
+        return "https://upload.example.org/get/report.png"
+
+    async def refusing_send_file(to, message_type, url, bridge_context=None):
+        raise AdapterSendError("XMPP session is not ready")
+
+    session.upload_file = blocked_upload
+    session.send_file = refusing_send_file
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    adapter.ctx = ctx
+    adapter.session = session
+    adapter._mark_started(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    delivery = asyncio.ensure_future(adapter.deliver(result))
+    try:
+        await asyncio.wait_for(started.wait(), 1.0)
+        await adapter.stop()
+        gate.set()
+        with pytest.raises(AdapterSendError):
+            await delivery
+    finally:
+        await state["storage"].close()
+
+
 async def test_delivery_without_policy_is_permanent(config):
     with pytest.raises(AdapterPermanentError):
         await deliver_attachment(config, seam_enabled=False)
