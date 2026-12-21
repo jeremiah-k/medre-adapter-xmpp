@@ -1,5 +1,6 @@
 """SDK-free pipeline fake with the real codec and native payload validation."""
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from uuid import uuid4
 from xml.etree.ElementTree import Element, SubElement
@@ -8,6 +9,7 @@ from medre.core.contracts.adapter import (
     AdapterContext,
     AdapterHandoffResult,
     AdapterInfo,
+    AdapterPermanentError,
     AdapterSendError,
 )
 from medre.core.contracts.typing import TypingSignal, TypingUpdate
@@ -21,16 +23,24 @@ from .config import XMPPConfig
 
 
 class FakeXMPPAdapter(XMPPAdapter):
-    def __init__(self, adapter_id: str, config: XMPPConfig | None = None) -> None:
+    def __init__(
+        self,
+        adapter_id: str,
+        config: XMPPConfig | None = None,
+        *,
+        fetcher: Callable[..., Awaitable[bytes]] | None = None,
+    ) -> None:
         super().__init__(
             config
             or XMPPConfig(
                 adapter_id,
                 jid="medre@example.org/bridge",
                 rooms=("bridge@conference.example.org",),
-            )
+            ),
+            fetcher=fetcher,
         )
         self.delivered_payloads: list[RenderingResult] = []
+        self.delivered_attachments: list[dict[str, object]] = []
         self.typing_updates: list[TypingUpdate] = []
         self._started = False
 
@@ -77,6 +87,8 @@ class FakeXMPPAdapter(XMPPAdapter):
         validate_payload(result, config)
         if not self._started:
             raise AdapterSendError("XMPP fake is not started")
+        if "attachment" in result.payload:
+            return await self._deliver_attachment(result)
         self.delivered_payloads.append(result)
         if len(self.delivered_payloads) > 1000:
             del self.delivered_payloads[:-1000]
@@ -84,6 +96,57 @@ class FakeXMPPAdapter(XMPPAdapter):
             native_message_id=f"fake-xmpp-{uuid4().hex}",
             native_channel_id=result.target_channel,
             note="SDK-free fake; no native delivery",
+        )
+
+    async def _deliver_attachment(
+        self, result: RenderingResult
+    ) -> AdapterHandoffResult:
+        """Load retained bytes through the seam without any network transfer.
+
+        The fake exercises the same seam contract as the live adapter: an
+        enabled seam must resolve the rendered content reference, and the
+        recorded fact carries the measured retained size and the fake
+        reference URL a recipient would have fetched.
+        """
+        from medre.core.ingress import AttachmentContentUnavailableError
+
+        ctx = self.ctx
+        seam = ctx.attachments if ctx is not None else None
+        if seam is None or not seam.policy.enabled:
+            raise AdapterPermanentError(
+                "XMPP attachment delivery requires enabled attachment policy"
+            )
+        descriptor = result.payload["attachment"]
+        if not isinstance(descriptor, dict) or not isinstance(
+            descriptor.get("content_ref"), str
+        ):
+            raise AdapterPermanentError("Invalid fake XMPP attachment reference")
+        content_ref = descriptor["content_ref"]
+        assert isinstance(content_ref, str)
+        try:
+            async with seam.permits.acquire():
+                stored = await seam.content.load_for_event(result.event_id, content_ref)
+        except AttachmentContentUnavailableError:
+            raise AdapterPermanentError(
+                "XMPP attachment content is not loadable"
+            ) from None
+        self.delivered_attachments.append(
+            {
+                "event_id": result.event_id,
+                "target": result.target_channel,
+                "content_ref": content_ref,
+                "filename": descriptor.get("filename"),
+                "mime_type": descriptor.get("mime_type"),
+                "size_bytes": stored.size_bytes,
+                "url": f"fake-xmpp-attachment:{content_ref}",
+            }
+        )
+        if len(self.delivered_attachments) > 1000:
+            del self.delivered_attachments[:-1000]
+        return AdapterHandoffResult(
+            native_message_id=f"fake-xmpp-{uuid4().hex}",
+            native_channel_id=result.target_channel,
+            note="SDK-free fake; retained bytes resolved through the seam, no upload",
         )
 
     def diagnostics(self) -> dict[str, object]:
