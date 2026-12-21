@@ -18,7 +18,10 @@ from medre.core.contracts.adapter import (
     AdapterSendError,
 )
 from medre.core.contracts.typing import TypingActivity, TypingUpdate
+from medre.core.events.attachments import CONTENT_REF_PATTERN
 from medre.core.ingress import (
+    AttachmentContentUnavailableError,
+    AttachmentTransferPermitTimeoutError,
     InboundAttachmentContent,
 )
 from medre.core.rendering.renderer import RenderingResult
@@ -33,7 +36,11 @@ from .codec import (
 )
 from .config import XMPPConfig, plain_text
 from .startup_info import build_startup_info
-from .transfer import AttachmentTransferError, fetch_attachment_bytes
+from .transfer import (
+    MAX_ATTACHMENT_FILENAME_BYTES,
+    AttachmentTransferError,
+    fetch_attachment_bytes,
+)
 
 if TYPE_CHECKING:
     from medre.core.events.canonical import CanonicalEvent
@@ -62,7 +69,35 @@ CAPABILITIES = AdapterCapabilities(
 )
 
 
-def validate_payload(result: RenderingResult, config: XMPPConfig) -> Mapping[str, str]:
+def _validate_attachment(payload: Mapping[str, object]) -> None:
+    """Refuse attachment references that are not bounded retained content."""
+    descriptor = payload["attachment"]
+    if not isinstance(descriptor, Mapping):
+        raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
+    if set(descriptor) - {"content_ref", "filename", "mime_type"}:
+        raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
+    content_ref = descriptor.get("content_ref")
+    if (
+        not isinstance(content_ref, str)
+        or CONTENT_REF_PATTERN.fullmatch(content_ref) is None
+    ):
+        raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
+    for name in ("filename", "mime_type"):
+        value = descriptor.get(name)
+        if value is None:
+            continue
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or not plain_text(value)
+            or len(value.encode("utf-8")) > MAX_ATTACHMENT_FILENAME_BYTES
+        ):
+            raise AdapterPermanentError("Invalid rendered XMPP attachment reference")
+
+
+def validate_payload(
+    result: RenderingResult, config: XMPPConfig
+) -> Mapping[str, object]:
     """Refuse misaddressed or malformed output before touching a socket."""
     payload = result.payload
     if result.target_adapter != config.adapter_id or not isinstance(payload, Mapping):
@@ -71,6 +106,16 @@ def validate_payload(result: RenderingResult, config: XMPPConfig) -> Mapping[str
         message_type = config.message_type(result.target_channel)
     except ValueError:
         raise AdapterPermanentError("Unconfigured XMPP destination") from None
+    if "attachment" in payload:
+        if set(payload) - {"to", "type", "attachment"}:
+            raise AdapterPermanentError("Unknown rendered XMPP payload fields")
+        _validate_attachment(payload)
+        if (
+            payload.get("to") != result.target_channel
+            or payload.get("type") != message_type
+        ):
+            raise AdapterPermanentError("Invalid rendered XMPP addressing or body")
+        return payload
     if set(payload) - {
         "to",
         "type",
@@ -120,7 +165,7 @@ def validate_payload(result: RenderingResult, config: XMPPConfig) -> Mapping[str
         raise AdapterPermanentError("Invalid rendered XMPP addressing or body")
     # Validation boundary: to/type equality plus the str body check above
     # pin the three fields the transport consumes to text.
-    return cast(Mapping[str, str], payload)
+    return payload
 
 
 class XMPPAdapter(AdapterContract):
@@ -284,13 +329,67 @@ class XMPPAdapter(AdapterContract):
         payload = validate_payload(result, self.config)
         if self.session is None:
             raise AdapterSendError("XMPP adapter is not started")
-        native_id = await self.session.send(payload)
+        if "attachment" in payload:
+            native_id = await self._deliver_attachment(result, payload)
+            return AdapterHandoffResult(
+                disposition="transport_handoff",
+                confirmation_level="local_transport",
+                native_message_id=native_id,
+                native_channel_id=result.target_channel,
+                note=(
+                    "Uploaded through the XMPP HTTP upload service and "
+                    "referenced out of band; recipient retrieval is unconfirmed"
+                ),
+            )
+        native_id = await self.session.send(cast(Mapping[str, str], payload))
         return AdapterHandoffResult(
             disposition="transport_handoff",
             confirmation_level="local_transport",
             native_message_id=native_id,
             native_channel_id=result.target_channel,
             note="XML written to the local TLS transport; recipient delivery is unconfirmed",
+        )
+
+    async def _deliver_attachment(
+        self, result: RenderingResult, payload: Mapping[str, object]
+    ) -> str | None:
+        """Load retained bytes through the seam and reference them natively.
+
+        The seam policy owns the deadline, the transfer permit and the byte
+        budget for both the retained-content load and the HTTP upload; the
+        XMPP visible surface stays the referenced URL in one message.
+        """
+        ctx = self.ctx
+        seam = ctx.attachments if ctx is not None else None
+        if seam is None or not seam.policy.enabled:
+            raise AdapterPermanentError(
+                "XMPP attachment delivery requires enabled attachment policy"
+            )
+        descriptor = cast(Mapping[str, object], payload["attachment"])
+        content_ref = cast(str, descriptor["content_ref"])
+        try:
+            async with seam.permits.acquire():
+                async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
+                    stored = await seam.content.load_for_event(
+                        result.event_id, content_ref
+                    )
+                    if stored.size_bytes > seam.policy.max_attachment_bytes:
+                        raise AdapterPermanentError(
+                            "XMPP attachment exceeds the configured transfer budget"
+                        )
+                    url = await self.session.upload_file(
+                        stored.data,
+                        filename=cast(str | None, descriptor.get("filename")),
+                        mime_type=cast(str | None, descriptor.get("mime_type")),
+                    )
+        except AttachmentContentUnavailableError:
+            raise AdapterPermanentError(
+                "XMPP attachment content is not loadable"
+            ) from None
+        except (TimeoutError, AttachmentTransferPermitTimeoutError) as error:
+            raise AdapterSendError("XMPP attachment transfer timed out") from error
+        return await self.session.send_file(
+            cast(str, payload["to"]), cast(str, payload["type"]), url
         )
 
     def startup_info(self) -> dict[str, object]:

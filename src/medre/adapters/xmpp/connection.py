@@ -7,7 +7,7 @@ import ssl
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from typing import Any, Literal, cast
+from typing import Any, Literal, NoReturn, cast
 from xml.etree.ElementTree import SubElement
 
 from medre.core.contracts.adapter import AdapterPermanentError, AdapterSendError
@@ -55,6 +55,7 @@ class SlixConnection:
         self.client.register_plugin("xep_0045")
         self.client.register_plugin("xep_0199")
         self.client.register_plugin("xep_0085")
+        self.client.register_plugin("xep_0363")
         self._typing_states: OrderedDict[str, str] = OrderedDict()
         self._typing_peers: set[str] = set()
         self.client.plugin["xep_0030"].add_feature("urn:xmpp:reply:0")
@@ -355,14 +356,121 @@ class SlixConnection:
         self._typing_states[channel] = state
         self._typing_states.move_to_end(channel)
 
-    async def send(self, payload: Mapping[str, str]) -> str | None:
-        """Write rendered text and bounded claims without changing native sender identity."""
-        if (
+    def _writable(self) -> bool:
+        return not (
             self.closed.is_set()
             or not self.ready.done()
             or self.ready.cancelled()
             or self.ready.exception() is not None
+        )
+
+    async def upload_file(
+        self, data: bytes, *, filename: str | None, mime_type: str | None
+    ) -> str:
+        """Transfer retained bytes through the discovered HTTP upload service.
+
+        The slot request and the PUT stay inside the caller's seam deadline;
+        server ceilings surface as permanent refusals because retrying the
+        same size cannot succeed, while HTTP transport failures stay
+        transient for the ordinary retry ownership.
+        """
+        if not self._writable():
+            raise AdapterSendError("XMPP session is not ready")
+        from io import BytesIO
+
+        from slixmpp.exceptions import IqError, IqTimeout
+        from slixmpp.plugins.xep_0363 import (
+            FileTooBig,
+            HTTPError,
+            UploadServiceNotFound,
+        )
+
+        upload = self.client.plugin["xep_0363"]
+        try:
+            return await upload.upload_file(
+                filename or "attachment",
+                size=len(data),
+                content_type=mime_type or "application/octet-stream",
+                input_file=BytesIO(data),
+            )
+        except (UploadServiceNotFound, FileTooBig) as error:
+            raise AdapterSendError(
+                f"XMPP upload service refused the file: {error}",
+                transient=False,
+            ) from None
+        except HTTPError as error:
+            raise AdapterSendError(f"XMPP upload failed over HTTP: {error}") from None
+        except IqTimeout as error:
+            raise AdapterSendError("XMPP upload slot request timed out") from error
+        except IqError as error:
+            self._raise_slot_rejection(error)
+
+    def _raise_slot_rejection(self, error: Any) -> NoReturn:
+        """Classify an upload-slot IQ refusal the way MUC echo rejections are.
+
+        Slixmpp carries the condition and stanza error type on the raised
+        exception, so no stanza inspection is needed.
+        """
+        condition = error.condition
+        if condition in RATE_LIMIT_CONDITIONS:
+            raise AdapterSendError(
+                f"XMPP upload slot refused: rate limited ({condition})"
+            ) from None
+        if error.etype == "wait":
+            raise AdapterSendError(
+                f"XMPP upload slot refused: retryable ({condition})"
+            ) from None
+        raise AdapterSendError(
+            f"XMPP upload slot refused ({condition})", transient=False
+        ) from None
+
+    async def send_file(self, to: str, message_type: str, url: str) -> str | None:
+        """Reference one uploaded URL out of band with ordinary echo correlation."""
+        if not self._writable():
+            raise AdapterSendError("XMPP session is not ready")
+        if message_type not in {"chat", "groupchat"}:
+            raise AdapterSendError("Unsupported XMPP message type")
+        message = self.client.make_message(
+            mto=to,
+            mbody=url,
+            mtype=cast(Literal["chat", "groupchat"], message_type),
+        )
+        oob = SubElement(message.xml, "{jabber:x:oob}x")
+        SubElement(oob, "{jabber:x:oob}url").text = url
+        native_id = uuid.uuid4().hex
+        message["id"] = native_id
+        SubElement(message.xml, "{urn:xmpp:sid:0}origin-id", {"id": native_id})
+        room = to
+        future: asyncio.Future[str | None] | None = None
+        if (
+            message_type == "groupchat"
+            and room in self.trusted_rooms
+            and len(self._echoes) < MAX_PENDING_ECHOES
         ):
+            future = asyncio.get_running_loop().create_future()
+            self._echoes[(room, native_id)] = (future, url)
+        try:
+            try:
+                self.client.send_raw(str(message))
+            except Exception:
+                raise AdapterSendError("XMPP transport write failed") from None
+            if message_type != "groupchat":
+                return native_id
+            if future is None:
+                return None
+            try:
+                async with asyncio.timeout(MUC_ECHO_TIMEOUT_SECONDS):
+                    return await future
+            except TimeoutError:
+                return None
+        finally:
+            self._echoes.pop((room, native_id), None)
+            if future is not None and not future.done():
+                future.cancel()
+
+    async def send(self, payload: Mapping[str, str]) -> str | None:
+        """Write rendered text and bounded claims without changing native sender identity."""
+        if not self._writable():
             raise AdapterSendError("XMPP session is not ready")
         message_type = payload["type"]
         if message_type not in {"chat", "groupchat"}:

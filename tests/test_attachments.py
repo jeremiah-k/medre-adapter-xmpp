@@ -1,22 +1,28 @@
-"""Attachment decode and seam-bounded inbound admission contracts."""
+"""Attachment decode, seam-bounded transfer and referenced delivery contracts."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import logging
+from dataclasses import replace
 from typing import Any
 from xml.etree.ElementTree import Element, SubElement
 
 import pytest
 from conftest import NOW
-from medre.core.contracts.adapter import AdapterContext
+from medre.core.contracts.adapter import (
+    AdapterContext,
+    AdapterPermanentError,
+    AdapterSendError,
+)
 from medre.core.events.attachments import (
     ATTACHMENT_PAYLOAD_KEY,
     attachment_descriptor_from_event_payload,
     declared_descriptor_from_event_payload,
 )
 from medre.core.ingress import (
+    AttachmentContentUnavailableError,
     AttachmentLimits,
     AttachmentPolicyState,
     AttachmentRuntimeSeam,
@@ -24,14 +30,18 @@ from medre.core.ingress import (
     InboundAttachmentContent,
     StoredAttachmentContent,
 )
+from medre.core.rendering.renderer import RenderingContext, RenderingResult
 from medre.core.storage.sqlite.storage import SQLiteStorage
 
-from medre.adapters.xmpp.adapter import CAPABILITIES, XMPPAdapter
+from medre.adapters.xmpp.adapter import XMPPAdapter, validate_payload
 from medre.adapters.xmpp.codec import CLIENT, InboundStanza, XMPPCodec
+from medre.adapters.xmpp.renderer import XMPPRenderer
 from medre.adapters.xmpp.transfer import (
     AttachmentTransferError,
     parse_attachment_url,
 )
+
+pytestmark = pytest.mark.usefixtures("config")
 
 FILE_URL = "https://upload.example.org:8443/some/Path%20report.png?sig=abc"
 FILE_SHA = "sha256:" + hashlib.sha256(b"png-bytes").hexdigest()
@@ -63,7 +73,26 @@ def file_event(stanza_element, codec_config):
     return event
 
 
-def attachment_context(config, *, seam_enabled=True, fetch=None):
+def retained_event(event, content_ref: str, size: int):
+    import msgspec
+
+    descriptor = declared_descriptor_from_event_payload(event.payload)
+    assert descriptor is not None
+    payload = dict(event.payload)
+    payload[ATTACHMENT_PAYLOAD_KEY] = descriptor.with_retained_content(
+        content_ref, size
+    ).to_payload()
+    return msgspec.structs.replace(event, payload=payload)
+
+
+def render_context(**updates):
+    return replace(
+        RenderingContext("direct", "xmpp-test", "room@conference.example.org", "xmpp"),
+        **updates,
+    )
+
+
+def attachment_context(config, *, seam_enabled=True, fetch=None, content=None):
     """Build an AdapterContext with a real storage-backed seam."""
     state: dict[str, Any] = {
         "published": [],
@@ -89,7 +118,7 @@ def attachment_context(config, *, seam_enabled=True, fetch=None):
             AttachmentRuntimeSeam(
                 policy=policy,
                 permits=permits,
-                content=StorageAttachmentAccess(storage, policy),
+                content=content or StorageAttachmentAccess(storage, policy),
             )
             if seam_enabled
             else None
@@ -373,7 +402,7 @@ async def test_failed_reference_transfer_admits_honest_descriptor(config, reason
     await receive_file(adapter)
     assert state["published"] == []
     assert len(state["admitted"]) == 1
-    event, provenance, attachment, _result = state["admitted"][0]
+    event, provenance, attachment, result = state["admitted"][0]
     assert attachment is None
     descriptor = attachment_descriptor_from_event_payload(event.payload)
     assert descriptor is not None
@@ -439,9 +468,265 @@ async def test_oversized_downloaded_bytes_resolve_at_admission(config):
 
 
 # ---------------------------------------------------------------------------
-# Capability declaration
+# Outbound rendering
+# ---------------------------------------------------------------------------
+
+
+async def test_retained_file_event_renders_referenced_payload(config):
+    event = file_event(oob_stanza(body=FILE_URL), config)
+    retained = retained_event(event, FILE_SHA, 9)
+    renderer = XMPPRenderer({config.adapter_id: config})
+    assert renderer.can_render(retained, render_context())
+    result = await renderer.render(retained, render_context())
+    assert result.payload == {
+        "to": config.rooms[0],
+        "type": "groupchat",
+        "attachment": {
+            "content_ref": FILE_SHA,
+            "filename": "Path report.png",
+            "mime_type": "image/png",
+        },
+    }
+
+
+async def test_unavailable_file_event_is_not_renderable(config):
+    import msgspec
+
+    event = file_event(oob_stanza(body=FILE_URL), config)
+    payload = dict(event.payload)
+    payload[ATTACHMENT_PAYLOAD_KEY] = (
+        declared_descriptor_from_event_payload(event.payload)
+        .with_unavailable("policy_disabled")
+        .to_payload()
+    )
+    unavailable = msgspec.structs.replace(event, payload=payload)
+    renderer = XMPPRenderer({config.adapter_id: config})
+    assert not renderer.can_render(unavailable, render_context())
+    assert not renderer.can_render(
+        unavailable, render_context(delivery_strategy="fallback_text")
+    )
+    assert not renderer.can_render(
+        unavailable, render_context(delivery_strategy="skip")
+    )
+
+
+async def test_text_rendering_unchanged_for_file_capability(config):
+    from conftest import stanza as text_stanza
+
+    event = XMPPCodec(config).decode(text_stanza(), timestamp=NOW)
+    renderer = XMPPRenderer({config.adapter_id: config})
+    result = await renderer.render(event, render_context())
+    assert "attachment" not in result.payload
+
+
+# ---------------------------------------------------------------------------
+# Payload validation and delivery
+# ---------------------------------------------------------------------------
+
+
+def attachment_payload(config, **overrides):
+    payload = {
+        "to": config.rooms[0],
+        "type": "groupchat",
+        "attachment": {
+            "content_ref": FILE_SHA,
+            "filename": "Path report.png",
+            "mime_type": "image/png",
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def attachment_rendering(config, payload):
+    return RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+
+
+def test_attachment_payload_validation_accepts_the_rendered_form(config):
+    validated = validate_payload(
+        attachment_rendering(config, attachment_payload(config)), config
+    )
+    assert validated["attachment"]["content_ref"] == FILE_SHA
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"body": "caption"},
+        {"unstyled": "true"},
+        {"reply_id": "native-1"},
+        {"bridge_context": "{}"},
+    ],
+)
+def test_attachment_payload_rejects_text_only_fields(config, overrides):
+    with pytest.raises(AdapterPermanentError):
+        validate_payload(
+            attachment_rendering(config, attachment_payload(config, **overrides)),
+            config,
+        )
+
+
+def test_attachment_payload_rejects_forged_or_malformed_references(config):
+    with pytest.raises(AdapterPermanentError):
+        validate_payload(
+            attachment_rendering(
+                config,
+                attachment_payload(
+                    config, attachment={"content_ref": "https://evil.example.org"}
+                ),
+            ),
+            config,
+        )
+    with pytest.raises(AdapterPermanentError):
+        validate_payload(
+            attachment_rendering(
+                config,
+                attachment_payload(
+                    config,
+                    attachment={"content_ref": FILE_SHA, "filename": "x" * 400},
+                ),
+            ),
+            config,
+        )
+
+
+class StubContent:
+    def __init__(self, result: Any) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    async def load_for_event(self, event_id, content_ref):
+        self.calls.append((event_id, content_ref))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class StubSession:
+    def __init__(self) -> None:
+        self.state = "healthy"
+        self.uploads: list[dict[str, Any]] = []
+        self.files: list[tuple[str, str, str]] = []
+
+    async def start(self) -> None: ...
+
+    async def stop(self, timeout: float = 5.0) -> None: ...
+
+    async def send(self, payload) -> str | None:
+        raise AssertionError("attachment delivery must not use the text path")
+
+    async def send_typing(self, update) -> None: ...
+
+    async def upload_file(self, data, *, filename=None, mime_type=None) -> str:
+        self.uploads.append(
+            {"data": data, "filename": filename, "mime_type": mime_type}
+        )
+        return "https://upload.example.org/get/report.png"
+
+    async def send_file(self, to, message_type, url) -> str | None:
+        self.files.append((to, message_type, url))
+        return "wire-file-id"
+
+
+async def deliver_attachment(
+    config, *, seam_enabled=True, content_result=None, session=None
+):
+    state, build = attachment_context(
+        config,
+        seam_enabled=seam_enabled,
+        content=StubContent(content_result) if content_result is not None else None,
+    )
+    ctx = await build()
+    session = session or StubSession()
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    adapter.ctx = ctx
+    adapter.session = session
+    adapter._mark_started(ctx)
+    event = file_event(oob_stanza(body=FILE_URL), config)
+    retained = retained_event(event, FILE_SHA, 9)
+    payload = attachment_payload(config)
+    result = RenderingResult(
+        retained.event_id, "xmpp-test", config.rooms[0], payload, {}
+    )
+    try:
+        handoff = await adapter.deliver(result)
+        return handoff, session, state
+    finally:
+        await state["storage"].close()
+
+
+async def test_delivery_loads_retained_bytes_and_uploads_once(config):
+    handoff, session, state = await deliver_attachment(
+        config,
+        content_result=StoredAttachmentContent(FILE_SHA, 9, b"png-bytes"),
+    )
+    assert session.uploads == [
+        {
+            "data": b"png-bytes",
+            "filename": "Path report.png",
+            "mime_type": "image/png",
+        }
+    ]
+    assert session.files == [
+        (config.rooms[0], "groupchat", "https://upload.example.org/get/report.png")
+    ]
+    assert handoff.disposition == "transport_handoff"
+    assert handoff.confirmation_level == "local_transport"
+    assert handoff.native_message_id == "wire-file-id"
+
+
+async def test_delivery_without_policy_is_permanent(config):
+    with pytest.raises(AdapterPermanentError):
+        await deliver_attachment(config, seam_enabled=False)
+
+
+async def test_delivery_with_missing_content_is_permanent(config):
+    with pytest.raises(AdapterPermanentError):
+        await deliver_attachment(
+            config,
+            content_result=AttachmentContentUnavailableError(
+                "gone", reason="content_missing"
+            ),
+        )
+    with pytest.raises(AdapterPermanentError):
+        await deliver_attachment(
+            config,
+            content_result=AttachmentContentUnavailableError(
+                "gone", reason="policy_disabled"
+            ),
+        )
+
+
+async def test_delivery_over_the_transfer_budget_is_permanent(config):
+    with pytest.raises(AdapterPermanentError):
+        await deliver_attachment(
+            config,
+            content_result=StoredAttachmentContent(FILE_SHA, 5000, b"x" * 5000),
+        )
+
+
+async def test_delivery_timeout_is_transient(config):
+    state, build = attachment_context(config)
+    ctx = await build()
+    ctx.attachments.permits.close()
+    adapter = XMPPAdapter(config, session_factory=lambda *_: StubSession())
+    adapter.ctx = ctx
+    adapter._mark_started(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        with pytest.raises(AdapterSendError):
+            await adapter.deliver(result)
+    finally:
+        await state["storage"].close()
+
+
+# ---------------------------------------------------------------------------
+# Fake parity
 # ---------------------------------------------------------------------------
 
 
 async def test_declared_capability_carries_attachments(config):
+    from medre.adapters.xmpp.adapter import CAPABILITIES
+
     assert CAPABILITIES.attachments is True

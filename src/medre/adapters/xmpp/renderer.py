@@ -6,6 +6,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from medre.adapters.metadata import project_source_fields
+from medre.core.events.attachments import (
+    ATTACHMENT_PAYLOAD_KEY,
+    AttachmentDescriptorError,
+    attachment_descriptor_from_event_payload,
+)
 from medre.core.events.canonical import CanonicalEvent
 from medre.core.events.text import StyledText, TextSpan, select_message_body
 from medre.core.rendering.attribution import (
@@ -37,15 +42,31 @@ class XMPPRenderer:
         self.source_attribution = dict(source_attribution or {})
 
     def can_render(self, event: CanonicalEvent, ctx: RenderingContext) -> bool:
-        return (
+        if not (
             ctx.target_platform == "xmpp"
             and ctx.target_adapter in self.configs
             and ctx.delivery_strategy != "skip"
-            and (
-                event.event_kind in {"message.created", "message.text"}
-                or (ctx.delivery_strategy == "fallback_text" and bool(event.relations))
+        ):
+            return False
+        if event.event_kind in {"message.created", "message.text"}:
+            return True
+        if event.event_kind == "message.file":
+            # Only retained content can travel: an unavailable descriptor has
+            # no bytes, and a degraded text rendering would invent a body.
+            return (
+                ctx.delivery_strategy == "direct"
+                and self._retained_descriptor(event) is not None
             )
-        )
+        return ctx.delivery_strategy == "fallback_text" and bool(event.relations)
+
+    @staticmethod
+    def _retained_descriptor(event: CanonicalEvent):
+        """Return the event's descriptor when it references retained bytes."""
+        try:
+            descriptor = attachment_descriptor_from_event_payload(event.payload)
+        except AttachmentDescriptorError:
+            return None
+        return descriptor if descriptor is not None and descriptor.retained else None
 
     async def render(
         self, event: CanonicalEvent, ctx: RenderingContext
@@ -60,6 +81,8 @@ class XMPPRenderer:
         ):
             raise ValueError("XMPP rendering requires a configured bare JID channel")
         message_type = config.message_type(ctx.target_channel)
+        if event.event_kind == "message.file":
+            return self._render_file(event, ctx, config, message_type)
         text = select_message_body(event.payload)
         reply_relations = [
             rel for rel in event.relations if rel.relation_type == "reply"
@@ -242,6 +265,40 @@ class XMPPRenderer:
                 if fallback
                 else None
             ),
+        )
+
+    def _render_file(
+        self,
+        event: CanonicalEvent,
+        ctx: RenderingContext,
+        config: XMPPConfig,
+        message_type: str,
+    ) -> RenderingResult:
+        """Render one retained attachment as an upload reference payload.
+
+        The wire URL exists only after the upload completes inside the
+        adapter's delivery, so the payload carries the retained content
+        reference and descriptor facts without a body.
+        """
+        descriptor = self._retained_descriptor(event)
+        if descriptor is None:
+            raise ValueError("XMPP attachment rendering requires retained content")
+        attachment: dict[str, object] = {"content_ref": descriptor.content_ref}
+        if descriptor.filename is not None:
+            attachment["filename"] = descriptor.filename
+        if descriptor.mime_type is not None:
+            attachment["mime_type"] = descriptor.mime_type
+        payload: dict[str, object] = {
+            "to": ctx.target_channel,
+            "type": message_type,
+            ATTACHMENT_PAYLOAD_KEY: attachment,
+        }
+        return RenderingResult(
+            event_id=event.event_id,
+            target_adapter=ctx.target_adapter,
+            target_channel=ctx.target_channel,
+            payload=payload,
+            metadata={"xmpp": {"format": "http-upload-reference"}},
         )
 
 
