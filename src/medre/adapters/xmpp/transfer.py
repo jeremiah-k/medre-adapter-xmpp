@@ -75,7 +75,12 @@ def parse_attachment_url(raw: object) -> AttachmentCandidate | None:
         return None
     if any(ord(c) < 0x21 or ord(c) == 0x7F for c in url):
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # Malformed URL syntax (an unterminated IPv6 literal, for example)
+        # is never an attachment; ordinary message rules apply instead.
+        return None
     if parts.scheme.lower() not in _HTTP_SCHEMES or not parts.netloc:
         return None
     filename = unquote(parts.path.rpartition("/")[2]).strip()

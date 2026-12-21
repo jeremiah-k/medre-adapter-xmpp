@@ -219,6 +219,10 @@ def test_parse_attachment_url_rejects_unbounded_or_unwritable_urls():
     assert parse_attachment_url("https:///no-host.png") is None
 
 
+def test_parse_attachment_url_survives_malformed_url_syntax():
+    assert parse_attachment_url("http://[") is None
+
+
 def test_parse_attachment_url_without_a_usable_name_has_none():
     parsed = parse_attachment_url("https://files.example.org/")
     assert parsed is not None
@@ -325,6 +329,13 @@ async def test_reference_without_a_usable_name_stays_a_file_event(config):
     declared = declared_descriptor_from_event_payload(event.payload)
     assert declared is not None
     assert declared.filename is None
+
+
+async def test_malformed_reference_syntax_falls_back_to_text_rules(config):
+    element = oob_stanza(url="https://[broken/file.png", body="kept text")
+    event = XMPPCodec(config).decode(element, timestamp=NOW)
+    assert event is not None and event.event_kind == "message.created"
+    assert event.payload["body"] == "kept text"
 
 
 async def test_unusable_reference_without_body_yields_no_event(config):
