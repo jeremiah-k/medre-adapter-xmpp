@@ -99,6 +99,10 @@ section shows the bridge checks and a healthy start.
   and unsupported edit/retract/reaction compatibility bodies.
 - Bridge native replies with destination-scoped references and readable quote
   fallback; use textual relation fallback when the native target is unavailable.
+- Carry one bounded attachment reference per message in both directions:
+  inbound XEP-0066 references decode into file events fetched within the
+  configured budgets, and outbound retained content uploads through the
+  HTTP upload service before one referenced message goes out.
 - Preserve bounded XEP-0393 presentation and explicit unstyled content; retain
   plain text when semantic styles cannot be represented safely.
 - Forward opt-in transient typing through XEP-0085, with negotiated direct
@@ -114,8 +118,8 @@ section shows the bridge checks and a healthy start.
   authority.
 
 This live bridge does not recover offline messages or room archives. XHTML,
-attachments, presence, read receipts, native mutations,
-OMEMO and puppeting are not implemented or advertised. The
+presence, read receipts, native mutations, OMEMO and puppeting are not
+implemented or advertised. The
 [protocol design](docs/protocol-design.md) explains the standards and seams for
 those extensions. The [adapter contract](docs/spec/adapter.md) defines behavior;
 [configuration](docs/schemas/config.schema.json) and

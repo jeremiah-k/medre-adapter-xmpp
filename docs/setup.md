@@ -116,10 +116,11 @@ accounts.
 ### Behavior and evidence
 
 Text, destination-scoped native replies with readable fallback, source
-attribution, and opt-in negotiated typing are supported. Delayed history,
-self echoes, unsupported mutation bodies, and bodyless controls are
-excluded. This live bridge does not retrieve offline messages or room
-archives. Attachments, OMEMO, read receipts, and puppeting are unsupported.
+attribution, opt-in negotiated typing, and bounded attachment references are
+supported. Delayed history, self echoes, unsupported mutation bodies, and
+bodyless controls are excluded. This live bridge does not retrieve offline
+messages or room archives. OMEMO, read receipts, and puppeting are
+unsupported.
 
 A successful send confirms a local TLS transport write. A correlated
 own-room echo can supply a native reply reference; it does not prove

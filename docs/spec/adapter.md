@@ -182,8 +182,8 @@ inactive. Shutdown is best effort and MUST NOT persist activity.
 XEP-0184 delivery receipts and XEP-0333 displayed markers are distinct from
 MEDRE's local handoff receipts. Their implementation requires attempt/native-ID
 correlation and truthful evidence levels. Neither is advertised here. Presence,
-attachments, message mutations, MAM, OMEMO, rich text and puppeting likewise
-remain unadvertised. Capability declarations describe implemented adapter
+message mutations, MAM, OMEMO, rich text and puppeting likewise remain
+unadvertised. Capability declarations describe implemented adapter
 behavior, not everything available in the XMPP ecosystem.
 
 ## Message styling
