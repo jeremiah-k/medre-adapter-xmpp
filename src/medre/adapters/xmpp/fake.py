@@ -125,22 +125,46 @@ class FakeXMPPAdapter(XMPPAdapter):
             )
         descriptor = cast(Mapping[str, object], result.payload["attachment"])
         content_ref = cast(str, descriptor["content_ref"])
+        permit_cm = seam.permits.acquire()
+        held = False
         try:
-            async with seam.permits.acquire():
-                async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
-                    stored = await seam.content.load_for_event(
-                        result.event_id, content_ref
-                    )
-                    if stored.size_bytes > seam.policy.max_attachment_bytes:
-                        raise AdapterPermanentError(
-                            "XMPP attachment exceeds the configured transfer budget"
-                        )
-        except AttachmentContentUnavailableError:
-            raise AdapterPermanentError(
-                "XMPP attachment content is not loadable"
-            ) from None
-        except (TimeoutError, AttachmentTransferPermitTimeoutError) as error:
-            raise AdapterSendError("XMPP attachment transfer timed out") from error
+            try:
+                await permit_cm.__aenter__()
+            except AttachmentTransferPermitTimeoutError as error:
+                raise AdapterSendError("XMPP attachment transfer timed out") from error
+            held = True
+            read_task = asyncio.ensure_future(
+                seam.content.load_for_event(result.event_id, content_ref)
+            )
+            try:
+                stored = await asyncio.wait_for(
+                    asyncio.shield(read_task),
+                    seam.policy.transfer_timeout_seconds,
+                )
+            except TimeoutError:
+                # Mirror the live adapter: the deadline cancels the waiter,
+                # not the load, so the held permit transfers to a reaper
+                # that releases it once the actual load stops.
+                held = False
+                self._reap_after_read(read_task, permit_cm)
+                raise AdapterSendError("XMPP attachment transfer timed out") from None
+            except asyncio.CancelledError:
+                # A cancellation leaves the load running too: the permit
+                # transfers exactly as on deadline, then propagates.
+                held = False
+                self._reap_after_read(read_task, permit_cm)
+                raise
+            except AttachmentContentUnavailableError:
+                raise AdapterPermanentError(
+                    "XMPP attachment content is not loadable"
+                ) from None
+            if stored.size_bytes > seam.policy.max_attachment_bytes:
+                raise AdapterPermanentError(
+                    "XMPP attachment exceeds the configured transfer budget"
+                )
+        finally:
+            if held:
+                await permit_cm.__aexit__(None, None, None)
         self.delivered_attachments.append(
             {
                 "event_id": result.event_id,

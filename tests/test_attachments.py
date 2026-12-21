@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import threading
+import time
 from dataclasses import replace
 from typing import Any
 from xml.etree.ElementTree import Element, SubElement
@@ -27,6 +29,7 @@ from medre.core.ingress import (
     AttachmentPolicyState,
     AttachmentRuntimeSeam,
     AttachmentTransferPermits,
+    AttachmentTransferPermitTimeoutError,
     InboundAttachmentContent,
     StoredAttachmentContent,
 )
@@ -877,6 +880,35 @@ class StubContent:
         return self.result
 
 
+class StalledContent:
+    """Retained content whose load blocks in a worker past any deadline."""
+
+    def __init__(self, inner, started, release):
+        self.inner = inner
+        self.started = started
+        self.release = release
+
+    async def load_for_event(self, event_id, content_ref):
+        await asyncio.to_thread(self._stall)
+        return await self.inner.load_for_event(event_id, content_ref)
+
+    def _stall(self):
+        self.started.set()
+        self.release.wait(5.0)
+
+
+def single_permit_seam(ctx, content, timeout):
+    """Rebuild the seam with one transfer permit and the given deadline."""
+    return replace(
+        ctx.attachments,
+        policy=replace(ctx.attachments.policy, transfer_timeout_seconds=timeout),
+        permits=AttachmentTransferPermits(
+            max_concurrent=1, acquire_timeout_seconds=0.25
+        ),
+        content=content,
+    )
+
+
 class StubSession:
     def __init__(self) -> None:
         self.state = "healthy"
@@ -1016,6 +1048,90 @@ async def test_stop_during_a_blocked_upload_keeps_a_typed_error(config):
         await state["storage"].close()
 
 
+async def test_load_deadline_keeps_the_permit_until_the_load_stops(config):
+    """A stalled retained load past the deadline still counts against the cap."""
+    started = threading.Event()
+    release = threading.Event()
+    content = StalledContent(
+        StubContent(StoredAttachmentContent(FILE_SHA, 9, b"png-bytes")),
+        started,
+        release,
+    )
+    state, build = attachment_context(config, content=content)
+    ctx = await build()
+    ctx.attachments = single_permit_seam(ctx, content, 0.05)
+    session = StubSession()
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    adapter.ctx = ctx
+    adapter.session = session
+    adapter._mark_started(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        start = time.monotonic()
+        with pytest.raises(AdapterSendError, match="timed out"):
+            await adapter.deliver(result)
+        assert time.monotonic() - start < 1.0
+        assert await asyncio.to_thread(started.wait, 5.0)
+        with pytest.raises(AttachmentTransferPermitTimeoutError):
+            async with ctx.attachments.permits.acquire():
+                pass
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                async with ctx.attachments.permits.acquire():
+                    break
+            except AttachmentTransferPermitTimeoutError:
+                assert (
+                    time.monotonic() < deadline
+                ), "the reaper never released the transfer permit"
+                await asyncio.sleep(0.05)
+    finally:
+        await state["storage"].close()
+
+
+async def test_shutdown_cancellation_keeps_the_read_permit(config):
+    """A cancelled delivery hands the permit to the reaper like a deadline."""
+    started = threading.Event()
+    release = threading.Event()
+    content = StalledContent(
+        StubContent(StoredAttachmentContent(FILE_SHA, 9, b"png-bytes")),
+        started,
+        release,
+    )
+    state, build = attachment_context(config, content=content)
+    ctx = await build()
+    ctx.attachments = single_permit_seam(ctx, content, 5.0)
+    session = StubSession()
+    adapter = XMPPAdapter(config, session_factory=lambda *_: session)
+    adapter.ctx = ctx
+    adapter.session = session
+    adapter._mark_started(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    delivery = asyncio.ensure_future(adapter.deliver(result))
+    try:
+        assert await asyncio.to_thread(started.wait, 5.0)
+        delivery.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await delivery
+        with pytest.raises(AttachmentTransferPermitTimeoutError):
+            async with ctx.attachments.permits.acquire():
+                pass
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                async with ctx.attachments.permits.acquire():
+                    break
+            except AttachmentTransferPermitTimeoutError:
+                assert time.monotonic() < deadline, "permit leaked after cancellation"
+                await asyncio.sleep(0.05)
+    finally:
+        await state["storage"].close()
+
+
 async def test_delivery_without_policy_is_permanent(config):
     with pytest.raises(AdapterPermanentError):
         await deliver_attachment(config, seam_enabled=False)
@@ -1071,6 +1187,44 @@ async def test_declared_capability_carries_attachments(config):
     from medre.adapters.xmpp.adapter import CAPABILITIES
 
     assert CAPABILITIES.attachments is True
+
+
+async def test_fake_load_deadline_keeps_the_permit(config):
+    """The fake's stalled load holds its permit exactly like the live adapter."""
+    started = threading.Event()
+    release = threading.Event()
+    content = StalledContent(
+        StubContent(StoredAttachmentContent(FILE_SHA, 9, b"png-bytes")),
+        started,
+        release,
+    )
+    state, build = attachment_context(config, content=content)
+    ctx = await build()
+    ctx.attachments = single_permit_seam(ctx, content, 0.05)
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        with pytest.raises(AdapterSendError, match="timed out"):
+            await adapter.deliver(result)
+        assert await asyncio.to_thread(started.wait, 5.0)
+        with pytest.raises(AttachmentTransferPermitTimeoutError):
+            async with ctx.attachments.permits.acquire():
+                pass
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                async with ctx.attachments.permits.acquire():
+                    break
+            except AttachmentTransferPermitTimeoutError:
+                assert (
+                    time.monotonic() < deadline
+                ), "the fake's reaper never released the permit"
+                await asyncio.sleep(0.05)
+    finally:
+        await state["storage"].close()
 
 
 async def test_fake_delivery_timeout_is_transient(config):
