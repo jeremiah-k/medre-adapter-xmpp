@@ -35,6 +35,7 @@ from medre.core.storage.sqlite.storage import SQLiteStorage
 
 from medre.adapters.xmpp.adapter import XMPPAdapter, validate_payload
 from medre.adapters.xmpp.codec import CLIENT, InboundStanza, XMPPCodec
+from medre.adapters.xmpp.fake import FakeXMPPAdapter
 from medre.adapters.xmpp.renderer import XMPPRenderer
 from medre.adapters.xmpp.transfer import (
     AttachmentTransferError,
@@ -753,3 +754,29 @@ async def test_declared_capability_carries_attachments(config):
     from medre.adapters.xmpp.adapter import CAPABILITIES
 
     assert CAPABILITIES.attachments is True
+
+
+async def test_fake_delivery_timeout_is_transient(config):
+    """The fake's retained-content load sits inside the seam transfer deadline."""
+
+    class SlowContent:
+        async def load_for_event(self, event_id, content_ref):
+            await asyncio.sleep(1.0)
+
+    state, build = attachment_context(config)
+    ctx = await build()
+    ctx.attachments = replace(
+        ctx.attachments,
+        policy=replace(ctx.attachments.policy, transfer_timeout_seconds=0.05),
+        content=SlowContent(),
+    )
+    adapter = FakeXMPPAdapter(config.adapter_id, config)
+    await adapter.start(ctx)
+    payload = attachment_payload(config)
+    result = RenderingResult("event-1", "xmpp-test", config.rooms[0], payload, {})
+    try:
+        with pytest.raises(AdapterSendError) as raised:
+            await adapter.deliver(result)
+        assert raised.value.transient is True
+    finally:
+        await state["storage"].close()

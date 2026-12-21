@@ -1,5 +1,6 @@
 """SDK-free pipeline fake with the real codec and native payload validation."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -108,7 +109,10 @@ class FakeXMPPAdapter(XMPPAdapter):
         recorded fact carries the measured retained size and the fake
         reference URL a recipient would have fetched.
         """
-        from medre.core.ingress import AttachmentContentUnavailableError
+        from medre.core.ingress import (
+            AttachmentContentUnavailableError,
+            AttachmentTransferPermitTimeoutError,
+        )
 
         ctx = self.ctx
         seam = ctx.attachments if ctx is not None else None
@@ -125,11 +129,16 @@ class FakeXMPPAdapter(XMPPAdapter):
         assert isinstance(content_ref, str)
         try:
             async with seam.permits.acquire():
-                stored = await seam.content.load_for_event(result.event_id, content_ref)
+                async with asyncio.timeout(seam.policy.transfer_timeout_seconds):
+                    stored = await seam.content.load_for_event(
+                        result.event_id, content_ref
+                    )
         except AttachmentContentUnavailableError:
             raise AdapterPermanentError(
                 "XMPP attachment content is not loadable"
             ) from None
+        except (TimeoutError, AttachmentTransferPermitTimeoutError) as error:
+            raise AdapterSendError("XMPP attachment transfer timed out") from error
         self.delivered_attachments.append(
             {
                 "event_id": result.event_id,
