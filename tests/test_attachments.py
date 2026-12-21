@@ -260,6 +260,29 @@ async def test_oob_caption_body_is_never_relayed_as_text(config):
     assert event.payload["body"] == "Path report.png"
 
 
+@pytest.mark.parametrize("body", [None, "check this out"])
+async def test_oob_reply_markup_keeps_the_reply_relation(config, body):
+    """XEP-0201 reply markup binds file events even without a text body."""
+    message = oob_stanza(body=body)
+    SubElement(message, "{urn:xmpp:reply:0}reply", {"id": "parent-msg"})
+    event = file_event(message, config)
+    assert event.event_kind == "message.file"
+    assert len(event.relations) == 1
+    relation = event.relations[0]
+    assert relation.relation_type == "reply"
+    assert relation.target_event_id is None
+    assert relation.target_native_ref.native_message_id == "parent-msg"
+    assert relation.fallback_text is None
+
+
+async def test_untrusted_room_file_reply_keeps_no_relation(config):
+    message = oob_stanza(body=None, kind="groupchat", sender=f"{config.rooms[0]}/bob")
+    SubElement(message, "{urn:xmpp:reply:0}reply", {"id": "room-msg"})
+    event = file_event(message, config)
+    assert event.event_kind == "message.file"
+    assert not event.relations
+
+
 async def test_oob_in_a_trusted_room_keeps_room_scoping(config):
     sender = f"{config.rooms[0]}/bob"
     element = oob_stanza(

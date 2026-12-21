@@ -261,15 +261,19 @@ class XMPPCodec:
         replies = stanza.findall("{urn:xmpp:reply:0}reply")
         reply_id = replies[0].get("id") if len(replies) == 1 else None
         if (
-            text is not None
-            and reply_id is not None
+            reply_id is not None
             and reply_id.strip()
             and len(reply_id.encode("utf-8")) <= 1024
             and (kind != "groupchat" or conversation in trusted_rooms)
         ):
-            text, quoted = reply_fallback(stanza, body, text)
-            if not text.strip():
-                return None
+            if text is None:
+                # Out-of-band file events carry no body, so the reply binding
+                # stands without a quote-fallback range to strip.
+                quoted = None
+            else:
+                text, quoted = reply_fallback(stanza, body, text)
+                if not text.strip():
+                    return None
             relations = (
                 EventRelation(
                     relation_type="reply",
