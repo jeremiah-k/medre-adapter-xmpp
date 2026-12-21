@@ -50,7 +50,19 @@ class AttachmentCandidate:
 
 
 def _xml_safe(value: str) -> bool:
-    return all(c in "\t\n\r" or (0x20 <= ord(c) != 0x7F) for c in value)
+    """Whether text serializes as XML 1.0 character data without repair."""
+    return all(
+        c in "\t\n\r"
+        or (
+            ord(c) != 0x7F
+            and (
+                0x20 <= ord(c) <= 0xD7FF
+                or 0xE000 <= ord(c) <= 0xFFFD
+                or 0x10000 <= ord(c) <= 0x10FFFF
+            )
+        )
+        for c in value
+    )
 
 
 def _kind_for_mime(mime_type: str | None) -> str:

@@ -219,6 +219,22 @@ def test_parse_attachment_url_rejects_unbounded_or_unwritable_urls():
     assert parse_attachment_url("https:///no-host.png") is None
 
 
+def test_xml_safe_rejects_surrogates_and_noncharacters():
+    from medre.adapters.xmpp.transfer import _xml_safe
+
+    assert _xml_safe("a\ud800.png") is False
+    assert _xml_safe("a\udfff.png") is False
+    assert _xml_safe("a\ufffe.png") is False
+    assert _xml_safe("a\uffff.png") is False
+    assert _xml_safe("a\ufffd.png") is True
+
+
+def test_unencodable_filename_characters_fall_back_to_no_name():
+    parsed = parse_attachment_url("https://files.example.org/a%EF%BF%BE.png")
+    assert parsed is not None
+    assert parsed.filename is None
+
+
 def test_parse_attachment_url_survives_malformed_url_syntax():
     assert parse_attachment_url("http://[") is None
 
