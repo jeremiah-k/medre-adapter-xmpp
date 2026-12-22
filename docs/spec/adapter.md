@@ -107,6 +107,25 @@ A correlated room echo does not establish recipient delivery or read state.
 The configured `max_text_bytes` budget MUST be reported consistently to core
 planning and health checks for real and fake adapter instances.
 
+## Attachment carriage
+
+Attachments ride bounded HTTP(S) transfers only; the runtime attachment seam
+owns enablement, the byte budget, the transfer permit and the deadline.
+Inbound media is exactly one XEP-0066 out-of-band reference on an admitted
+conversation. The codec drops the attachment stanza's own caption body — the
+reference alone decides the event — and the bytes fetch under the seam budgets
+with the configured `allowed_attachment_hosts`, re-checking the host at every
+redirect hop and refusing forbidden network ranges. A refused or failed
+transfer admits the matching unavailable descriptor (`policy_disabled`,
+`oversized`, `fetch_exhausted`) instead of inventing bytes or blocking the
+ingress queue on the source's behalf. Outbound rendering accepts only
+retained descriptors, and the wire URL exists only after the XEP-0363 HTTP
+upload completes inside delivery: a file message carries no caption or reply
+markup, the referenced URL is the only XMPP-visible handle, and server storage
+limits stay outside MEDRE's transfer budgets. Recipient retrieval of an
+uploaded file stays unconfirmed; attachment delivery evidence remains
+`local_transport`.
+
 ## Connection lifecycle
 
 Native startup MUST require credentials, verified TLS, and successful joins of
