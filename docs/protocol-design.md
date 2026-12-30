@@ -18,6 +18,26 @@ provider metadata; MEDRE core remains independent of that dependency.
 | [XEP-0085 chat states](https://xmpp.org/extensions/xep-0085.html)                                                                                | Forward opt-in composing/stop transitions through the bounded core activity seam; negotiate direct peers and suppress repeated standalone states.            |
 | [XEP-0184 delivery receipts](https://xmpp.org/extensions/xep-0184.html), [XEP-0333 displayed markers](https://xmpp.org/extensions/xep-0333.html) | Keep protocol observations separate from local transport handoff; no receipt capability is claimed.                                                          |
 
+## Native relations and XHTML-IM boundary
+
+XEP-0461 replies are the only native relation. XEP-0308 corrections, XEP-0424
+retractions (including v0 and v1 tombstones), XEP-0425 moderated-retraction
+metadata, XEP-0422 fastenings, and XEP-0444 reaction sets are recognized as
+mutation or reaction markers and dropped before admission, even when the stanza
+carries a compatibility body. Their Slixmpp plugins are not registered because
+registration advertises discovery support. Promoting any of them requires an
+owner capability decision, the core transport-profile and capability changes,
+per-destination XEP-0030 negotiation, core `bound_owned` target facts for edits
+and deletes, and live qualification; reaction updates are replacement sets
+including empty removal, and a retraction is an unenforceable request rather
+than secure deletion.
+
+XEP-0071 XHTML-IM is deprecated and excluded. Inbound XHTML-IM alternate bodies
+are ignored in favor of the plain `jabber:client` body, an XHTML-only stanza is
+dropped, and inbound XHTML markup never becomes formatting, links, or media.
+Outbound presentation uses plain text and XEP-0393 directives only; XEP-0071 is
+neither advertised nor emitted.
+
 This is a text bridge, not a complete XMPP client. The current canonical envelope
 already represents source identity, native references, reply relations and
 transport-native metadata without schema changes. Typing needs a bounded-lived

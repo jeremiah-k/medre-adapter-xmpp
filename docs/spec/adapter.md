@@ -46,13 +46,36 @@ history. This live bridge does not provide offline backlog recovery or MAM
 checkpoints; delayed direct messages are deliberately excluded as well.
 
 Correction, retraction, fastening and reaction stanzas MUST NOT be reinterpreted
-as fresh text merely because they carry a compatibility body. XEP-0461 reply
-references MAY become canonical reply relations without inventing target-event
-identity or mutation ownership. Outbound native replies MUST use a reference
-bound to the exact destination adapter and conversation. Unknown, contradictory
-or incompatible bindings MUST retain readable text fallback. A reply MUST NOT
-be represented as a full threaded conversation. Direct message references MUST
-prefer an unambiguous XEP-0359 origin ID over a server-rewritten stanza ID.
+as fresh text merely because they carry a compatibility body. The adapter
+recognizes the exact message-level markers below and drops the stanza before
+body admission, in both direct and MUC conversations:
+
+- XEP-0308 correction: `replace` in `urn:xmpp:message-correct:0`.
+- XEP-0424 retraction (both namespace versions): `retract` and `retracted` in
+  `urn:xmpp:message-retract:0` and `urn:xmpp:message-retract:1`, including
+  tombstones carrying XEP-0425 `urn:xmpp:message-moderate:1` moderation metadata.
+  A retraction is an unenforceable display request, not proof of secure deletion
+  or removal from recipients.
+- XEP-0422 fastening: `apply-to` in `urn:xmpp:fasten:0`.
+- XEP-0444 reactions: `reactions` in `urn:xmpp:reactions:0`, whether a reaction
+  set or an empty removal.
+
+These stanzas produce no canonical event, relation, or text fallback, and none
+of their features is advertised through service discovery. The pinned Slixmpp
+plugins for these XEPs MUST NOT be registered: registration advertises support.
+Their capabilities remain `unsupported`; promotion requires an owner capability
+decision, core profile changes, per-destination feature discovery, mutation
+target ownership (core `bound_owned` for edits and deletes), and live
+qualification. Reaction updates are replacement sets, not independent additions,
+and XEP-0422 is Deferred while XEP-0444 is Experimental.
+
+XEP-0461 reply references MAY become canonical reply relations without
+inventing target-event identity or mutation ownership. Outbound native replies
+MUST use a reference bound to the exact destination adapter and conversation.
+Unknown, contradictory or incompatible bindings MUST retain readable text
+fallback. A reply MUST NOT be represented as a full threaded conversation.
+Direct message references MUST prefer an unambiguous XEP-0359 origin ID over a
+server-rewritten stanza ID.
 
 The session MUST bound pending inbound work and report queue overflow and
 admission failures through counters and logs. It MUST NOT acknowledge durable
@@ -80,7 +103,14 @@ the final text budget. The user message MUST NOT be clipped to fit a quote.
 Incoming supported fallback ranges MUST use Unicode code-point offsets, preserve
 quoted context separately from the answer, and ignore malformed ranges without
 removing message text. Fallback-only bodies MUST NOT become fresh messages.
-No XHTML, Markdown, source impersonation or puppeting is performed.
+XHTML-IM (XEP-0071) is deprecated and MUST NOT be parsed, rendered, or used as
+an ingress source. A `http://jabber.org/protocol/xhtml-im` `html` element and
+its `http://www.w3.org/1999/xhtml` body are ignored: when a plain
+`jabber:client` body is present it is the sole text source, and XHTML markup
+never becomes formatting, links, or media; a stanza carrying only XHTML-IM and
+no plain body is not admitted. Outbound XMPP carries a plain body plus optional
+XEP-0393 directives only and never emits or advertises XHTML-IM. Markdown,
+source impersonation and puppeting are not performed.
 
 Native delivery MUST validate the target adapter, configured destination,
 message type, body and budget before writing. A successful handoff means XML

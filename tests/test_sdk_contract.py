@@ -44,6 +44,34 @@ async def test_native_configuration_requires_verified_tls_and_no_plaintext(confi
     await connection.close()
 
 
+async def test_native_feature_advertisement_excludes_unimplemented_relations_and_xhtml(
+    config,
+):
+    connection = SlixConnection(config, lambda _: None)
+    try:
+        connection.client.init_plugins()
+        for plugin in (
+            "xep_0071",
+            "xep_0308",
+            "xep_0422",
+            "xep_0424",
+            "xep_0425",
+            "xep_0444",
+        ):
+            assert plugin not in connection.client.plugin
+        nodes = connection.client.plugin["xep_0030"].static.nodes
+        info = next(iter(nodes.values()))["info"]
+        features = {
+            node.get("var")
+            for node in info.xml.findall(
+                "{http://jabber.org/protocol/disco#info}feature"
+            )
+        }
+        assert features == {"urn:xmpp:reply:0", "urn:xmpp:styling:0"}
+    finally:
+        await connection.close()
+
+
 async def test_room_readiness_waits_for_join_and_requests_zero_history(config):
     from slixmpp import JID
 
