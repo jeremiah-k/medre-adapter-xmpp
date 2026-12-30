@@ -96,7 +96,8 @@ section shows the bridge checks and a healthy start.
 - Join every configured MUC room before readiness, request zero history, and
   rejoin after disconnect. Authentication rejection requires operator action.
 - Exclude self echoes, delayed history, bodyless typing/receipt notifications,
-  and unsupported edit/retract/reaction compatibility bodies.
+  and unsupported edit/retract/reaction compatibility bodies, including
+  retraction tombstones.
 - Bridge native replies with destination-scoped references and readable quote
   fallback; use textual relation fallback when the native target is unavailable.
 - Carry one bounded attachment reference per message in both directions:
@@ -117,9 +118,10 @@ section shows the bridge checks and a healthy start.
   core's bridge context. None of these imply end-to-end encryption or sender
   authority.
 
-This live bridge does not recover offline messages or room archives. XHTML,
-presence, read receipts, native mutations, OMEMO and puppeting are not
-implemented or advertised. The
+This live bridge does not recover offline messages or room archives. XHTML-IM
+alternate bodies are ignored and XHTML-only stanzas are dropped; presence, read
+receipts, native mutations, OMEMO and puppeting are not implemented or
+advertised. The
 [protocol design](docs/protocol-design.md) explains the standards and seams for
 those extensions. The [adapter contract](docs/spec/adapter.md) defines behavior;
 [configuration](docs/schemas/config.schema.json) and

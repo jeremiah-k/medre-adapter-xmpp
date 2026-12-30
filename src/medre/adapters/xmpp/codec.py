@@ -26,11 +26,15 @@ CLIENT = "jabber:client"
 OOB_NAMESPACE = "jabber:x:oob"
 # Mutations require ownership and target binding. Never relay their bodies as
 # fresh text messages merely because a peer includes a compatibility body.
+# XEP-0424 retraction tombstones (including XEP-0425 moderation metadata) are
+# past-tense retraction markers in both namespace versions.
 MUTATIONS = frozenset(
     {
         "{urn:xmpp:message-correct:0}replace",
         "{urn:xmpp:message-retract:0}retract",
+        "{urn:xmpp:message-retract:0}retracted",
         "{urn:xmpp:message-retract:1}retract",
+        "{urn:xmpp:message-retract:1}retracted",
         "{urn:xmpp:fasten:0}apply-to",
         "{urn:xmpp:reactions:0}reactions",
     }
